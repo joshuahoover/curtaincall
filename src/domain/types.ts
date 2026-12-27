@@ -2,6 +2,10 @@
 
 export type MediaType = 'series' | 'movie';
 
+export function getTmdbUrl(mediaType: MediaType, tmdbId: number): string {
+  return `https://www.themoviedb.org/${mediaType === 'series' ? 'tv' : 'movie'}/${tmdbId}`;
+}
+
 export type DateConfidence =
   | 'confirmed'
   | 'estimated'

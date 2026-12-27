@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { InboxItem } from '../domain/types';
 import { api } from './api';
+import { TmdbTitleLink } from './TmdbTitleLink';
 
 interface InboxViewProps {
   refreshSignal: number;
@@ -80,7 +81,13 @@ export function InboxView({ refreshSignal, onApproved }: InboxViewProps) {
               <article className="card" key={item.id}>
                 <div className="card-top">
                   <div>
-                    <h3 className="card-title">{item.title.name}</h3>
+                    <h3 className="card-title">
+                      <TmdbTitleLink
+                        name={item.title.name}
+                        mediaType={item.title.mediaType}
+                        tmdbId={item.title.tmdbId}
+                      />
+                    </h3>
                     <div className="card-subtitle">
                       {item.title.mediaType === 'series'
                         ? `Series${item.season ? ` · Season ${item.season.seasonNumber}` : ''}`

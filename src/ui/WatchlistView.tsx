@@ -14,6 +14,7 @@ import {
   getWatchlistProviderOptions,
 } from '../domain/grouping';
 import { api, ProviderDto } from './api';
+import { TmdbTitleLink } from './TmdbTitleLink';
 
 interface WatchlistViewProps {
   refreshSignal: number;
@@ -1094,7 +1095,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                         )}
                         <TitleThumbnail name={item.name} posterPath={item.posterPath} />
                         <div className="card-title-block">
-                          <h3 className="card-title">{item.name}</h3>
+                          <h3 className="card-title">
+                            <TmdbTitleLink
+                              name={item.name}
+                              mediaType={item.mediaType}
+                              tmdbId={item.tmdbId}
+                            />
+                          </h3>
                           <div className="card-subtitle">
                             {item.mediaType === 'series'
                               ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`

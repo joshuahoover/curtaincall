@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import type { SearchResult, TitlePreview } from '../domain/types';
 import { api } from './api';
+import { TmdbTitleLink } from './TmdbTitleLink';
 import { useTitleSearch } from './useTitleSearch';
 
 interface QuickAddModalProps {
@@ -229,7 +230,13 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
         {preview && (
           <div className="preview-box">
             <div>
-              <strong>{preview.name}</strong>{' '}
+              <strong>
+                <TmdbTitleLink
+                  name={preview.name}
+                  mediaType={preview.mediaType}
+                  tmdbId={preview.tmdbId}
+                />
+              </strong>{' '}
               <span className="card-meta">
                 ({preview.mediaType === 'series' ? 'Series' : 'Movie'}
                 {preview.releaseYear ? ` · ${preview.releaseYear}` : ''})
