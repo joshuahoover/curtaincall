@@ -14,6 +14,26 @@ async function clearMutableTables() {
   ]);
 }
 
+describe('Default Seeded Sources (Miniflare D1)', () => {
+  it('seeds all 9 default podcast and web_page sources from migrations', async () => {
+    const repo = new Repository(env.DB);
+    const sources = await repo.listSources();
+    expect(sources).toHaveLength(9);
+
+    const byUrl = new Map(sources.map((s) => [s.feed_url, s]));
+    expect(byUrl.get('https://feeds.megaphone.fm/the-watch')?.source_type).toBe('podcast');
+    expect(byUrl.get('https://feeds.megaphone.fm/tvconcierge')?.source_type).toBe('podcast');
+    expect(byUrl.get('https://feeds.acast.com/public/shows/69f4aa1b9dcd58edd9e316e9')?.source_type).toBe('podcast');
+    expect(byUrl.get('https://feeds.megaphone.fm/the-big-picture')?.source_type).toBe('podcast');
+    expect(byUrl.get('https://feeds.acast.com/public/shows/62d997ae8fb68e00135146a4')?.source_type).toBe('podcast');
+    expect(byUrl.get('https://www.whatsalanwatching.com/tag/newsletter/rss/')?.source_type).toBe('newsletter');
+    expect(byUrl.get('https://www.yearendlists.com/category/tvshows.rss')?.source_type).toBe('critic_rss');
+    expect(byUrl.get('https://www.metacritic.com/browse/tv/all/all/all-time/new/')?.source_type).toBe('web_page');
+    expect(byUrl.get('https://www.rottentomatoes.com/browse/tv_series_browse/sort:newest')?.source_type).toBe('web_page');
+    expect(sources.every((s) => s.enabled === 1)).toBe(true);
+  });
+});
+
 describe('Repository (Miniflare D1)', () => {
   beforeEach(async () => {
     await clearMutableTables();
