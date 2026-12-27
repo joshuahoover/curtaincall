@@ -225,4 +225,54 @@ describe('Repository (Miniflare D1)', () => {
     expect(reactivated.status).toBe('reactivated');
     expect(reactivated.item.state).toBe('queued');
   });
+
+  it('persists provider logo_path and returns it on watchlist rows', async () => {
+    const repo = new Repository(env.DB);
+    const provider = await repo.ensureProvider(8, 'Netflix', '/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
+    expect(provider.logo_path).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
+
+    const title = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 4242,
+      name: 'Logo Test Movie',
+      releaseYear: 2026,
+      releaseDate: '2026-06-01',
+      overviewShort: null,
+      genres: ['Drama'],
+      voteAverage: 7.5,
+      voteCount: 200,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    await repo.syncAvailabilityOk(
+      title.id,
+      null,
+      [
+        {
+          tmdbProviderId: 8,
+          name: 'Netflix',
+          logoPath: '/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'movie',
+        },
+      ],
+      '2026-12-26T00:00:00Z',
+    );
+
+    const added = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: null,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+    await repo.updateWatchlistItem(added.item.id, {
+      providerOverrideId: provider.id,
+      nowIso: '2026-12-26T01:00:00Z',
+    });
+
+    const rows = await repo.listWatchlistJoined(false);
+    const row = rows.find((r) => r.title.id === title.id);
+    expect(row?.providerOverrideLogoPath).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
+    expect(row?.availability[0]?.provider_logo_path).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
+  });
 });

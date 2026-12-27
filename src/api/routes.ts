@@ -92,6 +92,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         tmdbProviderId: p.tmdb_provider_id,
         canonicalName: p.canonical_name,
         isAddon: p.is_addon === 1,
+        logoPath: p.logo_path ?? null,
       })),
     });
   });
@@ -148,6 +149,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         userRating: row.watchlist.user_rating,
         providerOverrideId: row.watchlist.provider_override_id,
         providerOverrideName: row.providerOverrideName,
+        providerOverrideLogoPath: row.providerOverrideLogoPath,
         notes: row.watchlist.notes,
         seasonId: row.season?.id ?? null,
         seasonNumber: row.season?.season_number ?? null,
@@ -162,6 +164,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         availability: row.availability.map((a) => ({
           providerId: a.provider_id,
           providerName: a.provider_name,
+          providerLogoPath: a.provider_logo_path ?? null,
           monetizationType: a.monetization_type,
           availabilityScope: a.availability_scope,
           syncStatus: a.sync_status,

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import type {
-  DateConfidence,
-  GroupByOption,
-  SortOption,
-  WatchlistGroup,
-  WatchlistItemView,
-  WatchlistState,
+import {
+  UNAVAILABLE_SERVICE_GROUP,
+  type DateConfidence,
+  type GroupByOption,
+  type SortOption,
+  type WatchlistGroup,
+  type WatchlistItemView,
+  type WatchlistState,
 } from '../domain/types';
 import { api, ProviderDto } from './api';
 
@@ -77,6 +78,105 @@ function TitleThumbnail({
       onError={() => setFailed(true)}
     />
   );
+}
+
+function serviceInitials(name: string): string {
+  const words = name
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return '?';
+  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
+  return `${words[0]!.charAt(0)}${words[1]!.charAt(0)}`.toUpperCase();
+}
+
+function ServiceIcon({
+  name,
+  logoPath,
+}: {
+  name: string;
+  logoPath: string | null | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (!logoPath || failed) {
+    return (
+      <span
+        className="service-icon service-icon-fallback"
+        role="img"
+        aria-label={name}
+        title={name}
+      >
+        {serviceInitials(name)}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      className="service-icon"
+      src={`${TMDB_IMAGE_BASE}/w45${logoPath}`}
+      srcSet={`${TMDB_IMAGE_BASE}/w45${logoPath} 45w, ${TMDB_IMAGE_BASE}/w92${logoPath} 92w`}
+      sizes="22px"
+      width={22}
+      height={22}
+      alt={name}
+      title={name}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function resolveSelectedService(
+  item: WatchlistItemView,
+  groupBy: GroupByOption,
+  group: WatchlistGroup,
+  providers: ProviderDto[],
+  includeAddons: boolean,
+): { name: string; logoPath: string | null } | null {
+  if (groupBy === 'service') {
+    if (group.key === UNAVAILABLE_SERVICE_GROUP) {
+      return null;
+    }
+    const logoPath =
+      item.providerOverrideId === group.key
+        ? (item.providerOverrideLogoPath ??
+          providers.find((p) => p.id === group.key)?.logoPath ??
+          null)
+        : (item.availability.find((a) => a.providerId === group.key)?.providerLogoPath ??
+          providers.find((p) => p.id === group.key)?.logoPath ??
+          null);
+    return { name: group.label, logoPath };
+  }
+
+  if (item.providerOverrideId && item.providerOverrideName) {
+    const logoPath =
+      item.providerOverrideLogoPath ??
+      providers.find((p) => p.id === item.providerOverrideId)?.logoPath ??
+      null;
+    return { name: item.providerOverrideName, logoPath };
+  }
+
+  const qualifying = item.availability.find(
+    (a) =>
+      a.syncStatus !== 'removed' &&
+      (a.monetizationType === 'subscription_base' ||
+        a.monetizationType === 'free_with_ads' ||
+        (includeAddons && a.monetizationType === 'add_on_channel')),
+  );
+  if (!qualifying) return null;
+
+  return {
+    name: qualifying.providerName,
+    logoPath:
+      qualifying.providerLogoPath ??
+      providers.find((p) => p.id === qualifying.providerId)?.logoPath ??
+      null,
+  };
 }
 
 export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
@@ -233,6 +333,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                   (a) => a.availabilityScope === 'series_fallback',
                 );
                 const isBusy = busyId === item.id;
+                const selectedService = resolveSelectedService(
+                  item,
+                  groupBy,
+                  group,
+                  providers,
+                  includeAddons,
+                );
 
                 return (
                   <article className="card" key={`${group.key}-${item.id}`}>
@@ -249,9 +356,17 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                           </div>
                         </div>
                       </div>
-                      <span className="score-pill" title="Deterministic fit score (0–100)">
-                        {item.score.score}
-                      </span>
+                      <div className="card-top-right">
+                        {selectedService && (
+                          <ServiceIcon
+                            name={selectedService.name}
+                            logoPath={selectedService.logoPath}
+                          />
+                        )}
+                        <span className="score-pill" title="Deterministic fit score (0–100)">
+                          {item.score.score}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="badge-row">
@@ -263,26 +378,6 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                       )}
                       {item.partSummary && (
                         <span className="badge badge-warn">{item.partSummary}</span>
-                      )}
-                      {item.providerOverrideName ? (
-                        <span className="badge badge-info">
-                          Override: {item.providerOverrideName}
-                        </span>
-                      ) : (
-                        activeAvail.map((a) => (
-                          <span
-                            key={`${a.providerId}-${a.monetizationType}`}
-                            className={
-                              a.monetizationType === 'add_on_channel'
-                                ? 'badge badge-warn'
-                                : 'badge badge-info'
-                            }
-                          >
-                            {a.providerName}
-                            {a.monetizationType === 'add_on_channel' ? ' (Add-on)' : ''}
-                            {a.monetizationType === 'free_with_ads' ? ' (Free)' : ''}
-                          </span>
-                        ))
                       )}
                       {hasSeriesFallback && !item.providerOverrideName && (
                         <span className="badge" title="TMDB lacked season-level provider data">

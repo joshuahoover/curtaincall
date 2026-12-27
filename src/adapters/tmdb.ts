@@ -168,7 +168,7 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
 
     const dedup = new Map<string, UpstreamProvider>();
     const addBucket = (
-      entries: Array<{ provider_id: number; provider_name: string }> | undefined,
+      entries: Array<{ provider_id: number; provider_name: string; logo_path?: string | null }> | undefined,
       baseType: MonetizationType,
     ) => {
       if (!entries) return;
@@ -188,6 +188,7 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
           dedup.set(key, {
             tmdbProviderId: entry.provider_id,
             name: entry.provider_name.trim(),
+            logoPath: entry.logo_path ?? null,
             monetizationType: monetization,
             availabilityScope: scope,
           });

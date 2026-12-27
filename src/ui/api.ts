@@ -17,6 +17,7 @@ export interface ProviderDto {
   tmdbProviderId: number | null;
   canonicalName: string;
   isAddon: boolean;
+  logoPath: string | null;
 }
 
 export interface PreferencesResponse {

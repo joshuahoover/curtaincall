@@ -69,6 +69,7 @@ export interface WatchlistJoinedRow {
   season: SeasonRecord | null;
   availability: AvailabilityWithProvider[];
   providerOverrideName: string | null;
+  providerOverrideLogoPath: string | null;
 }
 
 export interface InboxJoinedRow {
@@ -94,32 +95,44 @@ export class Repository {
 
   async listProviders(): Promise<ProviderRecord[]> {
     const { results } = await this.db
-      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers ORDER BY canonical_name ASC')
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon, logo_path FROM providers ORDER BY canonical_name ASC')
       .all<ProviderRecord>();
     return results;
   }
 
-  async ensureProvider(tmdbProviderId: number, providerName: string): Promise<ProviderRecord> {
+  async ensureProvider(
+    tmdbProviderId: number,
+    providerName: string,
+    logoPath?: string | null,
+  ): Promise<ProviderRecord> {
     const existing = await this.db
-      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE tmdb_provider_id = ?')
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon, logo_path FROM providers WHERE tmdb_provider_id = ?')
       .bind(tmdbProviderId)
       .first<ProviderRecord>();
     if (existing) {
+      if (logoPath && existing.logo_path !== logoPath) {
+        await this.db
+          .prepare('UPDATE providers SET logo_path = ? WHERE id = ?')
+          .bind(logoPath, existing.id)
+          .run();
+        return { ...existing, logo_path: logoPath };
+      }
       return existing;
     }
 
     const id = `tmdb:${tmdbProviderId}`;
     const isAddon = ADDON_NAME_REGEX.test(providerName.trim()) ? 1 : 0;
+    const normalizedLogo = logoPath ?? null;
     await this.db
       .prepare(
-        `INSERT OR IGNORE INTO providers (id, tmdb_provider_id, canonical_name, is_addon)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO providers (id, tmdb_provider_id, canonical_name, is_addon, logo_path)
+         VALUES (?, ?, ?, ?, ?)`,
       )
-      .bind(id, tmdbProviderId, providerName.trim(), isAddon)
+      .bind(id, tmdbProviderId, providerName.trim(), isAddon, normalizedLogo)
       .run();
 
     const inserted = await this.db
-      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE tmdb_provider_id = ?')
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon, logo_path FROM providers WHERE tmdb_provider_id = ?')
       .bind(tmdbProviderId)
       .first<ProviderRecord>();
     if (!inserted) {
@@ -130,7 +143,7 @@ export class Repository {
 
   async getProviderById(id: string): Promise<ProviderRecord | null> {
     return this.db
-      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE id = ?')
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon, logo_path FROM providers WHERE id = ?')
       .bind(id)
       .first<ProviderRecord>();
   }
@@ -378,7 +391,7 @@ export class Repository {
     let changed = false;
 
     for (const up of providers) {
-      const provider = await this.ensureProvider(up.tmdbProviderId, up.name);
+      const provider = await this.ensureProvider(up.tmdbProviderId, up.name, up.logoPath ?? null);
       const monetization: MonetizationType =
         up.monetizationType === 'subscription_base' && provider.is_addon === 1
           ? 'add_on_channel'
@@ -636,7 +649,7 @@ export class Repository {
         .all<SeasonRecord>(),
       this.db
         .prepare(
-          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int, p.logo_path AS provider_logo_path
            FROM availability a
            JOIN providers p ON p.id = a.provider_id
            WHERE a.region = 'US'
@@ -686,9 +699,9 @@ export class Repository {
             : null;
       const availKey = `${title.id}|${title.media_type === 'series' ? (season?.id ?? '') : ''}`;
       const avail = availByKey.get(availKey) ?? [];
-      const overrideName =
+      const overrideProvider =
         item.provider_override_id !== null
-          ? (providerMap.get(item.provider_override_id)?.canonical_name ?? null)
+          ? (providerMap.get(item.provider_override_id) ?? null)
           : null;
 
       rows.push({
@@ -696,7 +709,8 @@ export class Repository {
         title,
         season,
         availability: avail,
-        providerOverrideName: overrideName,
+        providerOverrideName: overrideProvider?.canonical_name ?? null,
+        providerOverrideLogoPath: overrideProvider?.logo_path ?? null,
       });
     }
     return rows;

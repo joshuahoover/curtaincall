@@ -131,6 +131,7 @@ export interface ProviderRecord {
   tmdb_provider_id: number | null;
   canonical_name: string;
   is_addon: number; // 0 | 1 in SQLite
+  logo_path?: string | null;
 }
 
 export interface AvailabilityRecord {
@@ -149,6 +150,7 @@ export interface AvailabilityRecord {
 export interface AvailabilityWithProvider extends AvailabilityRecord {
   provider_name: string;
   provider_is_addon: boolean;
+  provider_logo_path?: string | null;
 }
 
 export interface SourceRecord {
@@ -227,6 +229,7 @@ export interface WatchlistItemView {
   userRating: number | null;
   providerOverrideId: string | null;
   providerOverrideName: string | null;
+  providerOverrideLogoPath?: string | null;
   notes: string | null;
   seasonId: string | null;
   seasonNumber: number | null;
@@ -241,6 +244,7 @@ export interface WatchlistItemView {
   availability: Array<{
     providerId: string;
     providerName: string;
+    providerLogoPath?: string | null;
     monetizationType: MonetizationType;
     availabilityScope: AvailabilityScope;
     syncStatus: SyncStatus;
@@ -379,6 +383,7 @@ export interface EpisodeInfo {
 export interface UpstreamProvider {
   tmdbProviderId: number;
   name: string;
+  logoPath?: string | null;
   monetizationType: MonetizationType;
   availabilityScope: AvailabilityScope;
 }
@@ -445,6 +450,7 @@ export interface AvailabilityAdapter {
 export interface RawTmdbWatchProviderEntry {
   provider_id: number;
   provider_name: string;
+  logo_path?: string | null;
 }
 
 export interface RawTmdbWatchProvidersUs {
