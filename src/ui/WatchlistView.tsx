@@ -42,6 +42,43 @@ function formatShortDate(iso: string | null): string {
   return iso.slice(0, 10);
 }
 
+const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
+
+function TitleThumbnail({
+  name,
+  posterPath,
+}: {
+  name: string;
+  posterPath: string | null;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (!posterPath || failed) {
+    const initial = name.trim().charAt(0).toUpperCase() || '?';
+    return (
+      <div className="card-thumb card-thumb-fallback" aria-hidden="true">
+        <span>{initial}</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      className="card-thumb"
+      src={`${TMDB_IMAGE_BASE}/w92${posterPath}`}
+      srcSet={`${TMDB_IMAGE_BASE}/w92${posterPath} 92w, ${TMDB_IMAGE_BASE}/w185${posterPath} 185w`}
+      sizes="48px"
+      width={48}
+      height={72}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
   const [groupBy, setGroupBy] = useState<GroupByOption>('service');
   const [sort, setSort] = useState<SortOption>('score');
@@ -192,13 +229,16 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                 return (
                   <article className="card" key={`${group.key}-${item.id}`}>
                     <div className="card-top">
-                      <div>
-                        <h3 className="card-title">{item.name}</h3>
-                        <div className="card-subtitle">
-                          {item.mediaType === 'series'
-                            ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`
-                            : 'Movie'}
-                          {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                      <div className="card-header-main">
+                        <TitleThumbnail name={item.name} posterPath={item.posterPath} />
+                        <div className="card-title-block">
+                          <h3 className="card-title">{item.name}</h3>
+                          <div className="card-subtitle">
+                            {item.mediaType === 'series'
+                              ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`
+                              : 'Movie'}
+                            {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                          </div>
                         </div>
                       </div>
                       <span className="score-pill" title="Deterministic fit score (0–100)">

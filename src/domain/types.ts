@@ -99,6 +99,7 @@ export interface TitleRecord {
   release_year: number | null;
   release_date: string | null;
   overview_short: string | null;
+  poster_path: string | null;
   genres_json: string;
   vote_average: number | null;
   vote_count: number | null;
@@ -218,6 +219,7 @@ export interface WatchlistItemView {
   releaseYear: number | null;
   releaseDate: string | null;
   overviewShort: string | null;
+  posterPath: string | null;
   genres: string[];
   voteAverage: number | null;
   voteCount: number | null;
@@ -388,6 +390,7 @@ export interface HydratedSeries {
   releaseYear: number | null;
   releaseDate: string | null;
   overviewShort: string | null;
+  posterPath: string | null;
   genres: string[];
   voteAverage: number | null;
   voteCount: number | null;
@@ -406,6 +409,7 @@ export interface HydratedMovie {
   releaseYear: number | null;
   releaseDate: string | null;
   overviewShort: string | null;
+  posterPath: string | null;
   genres: string[];
   voteAverage: number | null;
   voteCount: number | null;

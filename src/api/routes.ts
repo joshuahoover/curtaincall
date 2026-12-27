@@ -140,6 +140,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         releaseYear: row.title.release_year,
         releaseDate: row.title.release_date,
         overviewShort: row.title.overview_short,
+        posterPath: row.title.poster_path,
         genres,
         voteAverage: row.title.vote_average,
         voteCount: row.title.vote_count,

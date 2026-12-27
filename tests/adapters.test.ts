@@ -56,6 +56,7 @@ describe('TmdbAdapter', () => {
     expect(res.status).toBe('ok');
     if (res.status !== 'ok') return;
     expect(res.data.name).toBe('Severance');
+    expect(res.data.posterPath).toBe('/lFf6LLrQjYldcZItzOkGmMMigP7.jpg');
     expect(res.data.latestSeason?.seasonNumber).toBe(2);
     expect(res.data.latestSeason?.episodes).toHaveLength(6);
     expect(budget.count).toBe(2);

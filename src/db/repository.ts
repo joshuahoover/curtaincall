@@ -27,6 +27,7 @@ export interface UpsertTitleInput {
   releaseYear: number | null;
   releaseDate: string | null;
   overviewShort: string | null;
+  posterPath?: string | null;
   genres: string[];
   voteAverage: number | null;
   voteCount: number | null;
@@ -159,6 +160,8 @@ export class Repository {
     const existing = await this.getTitleByTmdb(input.mediaType, input.tmdbId);
     const genresJson = JSON.stringify(input.genres);
     if (existing) {
+      const posterPath =
+        input.posterPath !== undefined ? input.posterPath : existing.poster_path;
       const changed =
         existing.name !== input.name ||
         existing.release_date !== input.releaseDate ||
@@ -170,7 +173,7 @@ export class Repository {
         .prepare(
           `UPDATE titles
            SET name = ?, release_year = ?, release_date = ?, overview_short = ?,
-               genres_json = ?, vote_average = ?, vote_count = ?,
+               poster_path = ?, genres_json = ?, vote_average = ?, vote_count = ?,
                sync_status = COALESCE(?, sync_status),
                last_checked_at = COALESCE(?, last_checked_at),
                last_changed_at = ?,
@@ -182,6 +185,7 @@ export class Repository {
           input.releaseYear,
           input.releaseDate,
           input.overviewShort,
+          posterPath,
           genresJson,
           input.voteAverage,
           input.voteCount,
@@ -201,9 +205,9 @@ export class Repository {
       .prepare(
         `INSERT INTO titles (
            id, media_type, tmdb_id, name, release_year, release_date,
-           overview_short, genres_json, vote_average, vote_count,
+           overview_short, poster_path, genres_json, vote_average, vote_count,
            sync_status, last_checked_at, last_changed_at, next_check_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -213,6 +217,7 @@ export class Repository {
         input.releaseYear,
         input.releaseDate,
         input.overviewShort,
+        input.posterPath ?? null,
         genresJson,
         input.voteAverage,
         input.voteCount,

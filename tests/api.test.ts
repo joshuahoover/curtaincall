@@ -177,11 +177,15 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
-      groups: Array<{ label: string; items: Array<{ name: string; score: { score: number } }> }>;
+      groups: Array<{
+        label: string;
+        items: Array<{ name: string; posterPath: string | null; score: { score: number } }>;
+      }>;
     };
     expect(listJson.groups).toHaveLength(1);
     expect(listJson.groups[0]?.label).toBe('Finishes Within 30 Days');
     expect(listJson.groups[0]?.items[0]?.name).toBe('Severance');
+    expect(listJson.groups[0]?.items[0]?.posterPath).toBe('/lFf6LLrQjYldcZItzOkGmMMigP7.jpg');
   });
 
   it('rejects SSRF feed_url on POST /api/sources and approves inbox mentions into watchlist', async () => {

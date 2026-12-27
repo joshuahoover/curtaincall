@@ -18,6 +18,7 @@ function makeItem(overrides: Partial<WatchlistItemView>): WatchlistItemView {
     releaseYear: 2026,
     releaseDate: '2026-12-01',
     overviewShort: null,
+    posterPath: null,
     genres: ['Drama'],
     voteAverage: 8.0,
     voteCount: 100,

@@ -40,6 +40,7 @@ interface TmdbTvDetailResponse {
   name: string;
   first_air_date?: string | null;
   overview?: string | null;
+  poster_path?: string | null;
   genres?: TmdbGenreObj[];
   vote_average?: number;
   vote_count?: number;
@@ -73,6 +74,7 @@ interface TmdbMovieDetailResponse {
   title: string;
   release_date?: string | null;
   overview?: string | null;
+  poster_path?: string | null;
   genres?: TmdbGenreObj[];
   vote_average?: number;
   vote_count?: number;
@@ -94,6 +96,12 @@ function truncateOverview(overview: string | null | undefined): string | null {
   const clean = overview.trim();
   if (!clean) return null;
   return clean.length > 320 ? `${clean.slice(0, 317)}...` : clean;
+}
+
+function normalizePosterPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const trimmed = path.trim();
+  return trimmed.startsWith('/') ? trimmed : null;
 }
 
 export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
@@ -362,6 +370,7 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
         releaseYear: extractYear(tv.first_air_date),
         releaseDate: tv.first_air_date ?? null,
         overviewShort: truncateOverview(tv.overview),
+        posterPath: normalizePosterPath(tv.poster_path),
         genres: (tv.genres ?? []).map((g) => g.name).filter(Boolean),
         voteAverage: typeof tv.vote_average === 'number' ? tv.vote_average : null,
         voteCount: typeof tv.vote_count === 'number' ? tv.vote_count : null,
@@ -409,6 +418,7 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
         releaseYear: extractYear(movie.release_date),
         releaseDate: movie.release_date ?? null,
         overviewShort: truncateOverview(movie.overview),
+        posterPath: normalizePosterPath(movie.poster_path),
         genres: (movie.genres ?? []).map((g) => g.name).filter(Boolean),
         voteAverage: typeof movie.vote_average === 'number' ? movie.vote_average : null,
         voteCount: typeof movie.vote_count === 'number' ? movie.vote_count : null,
