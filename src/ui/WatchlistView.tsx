@@ -1210,89 +1210,82 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                     key={`${group.key}-${item.id}`}
                     data-item-id={item.id}
                   >
-                    <div className="card-top">
-                      <div className="card-header-main">
-                        <div className="card-order-rail">
-                          {canEditGlobalRank ? (
-                            <button
-                              type="button"
-                              className="rank-badge rank-badge-btn"
-                              aria-label={`Global rank #${displayRank} of ${totalGlobalCount} for ${item.name}. Open batch reorder`}
-                              title={`Global rank #${displayRank} — tap to edit order`}
-                              onClick={() =>
-                                setReorderModalState({
-                                  groupKey: group.key,
-                                  focusItemId: item.id,
-                                })
-                              }
+                    <div className="card-top watchlist-card-top">
+                      <div className="card-order-rail">
+                        {canEditGlobalRank ? (
+                          <button
+                            type="button"
+                            className="rank-badge rank-badge-btn"
+                            aria-label={`Global rank #${displayRank} of ${totalGlobalCount} for ${item.name}. Open batch reorder`}
+                            title={`Global rank #${displayRank} — tap to edit order`}
+                            onClick={() =>
+                              setReorderModalState({
+                                groupKey: group.key,
+                                focusItemId: item.id,
+                              })
+                            }
+                          >
+                            #{displayRank}
+                          </button>
+                        ) : (
+                          <span className="rank-badge" aria-label="Global rank #1 of 1">
+                            #{displayRank}
+                          </span>
+                        )}
+                        {canReorder && (
+                          <button
+                            type="button"
+                            className="drag-handle"
+                            aria-label={`Reorder ${item.name} in ${group.label}`}
+                            aria-pressed={isKeyboardGrabbed}
+                            title="Drag to reorder (or press Space and use arrow keys)"
+                            onPointerDown={(e) =>
+                              handleDragHandlePointerDown(e, group, item, itemIndex)
+                            }
+                            onKeyDown={(e) =>
+                              handleDragHandleKeyDown(e, group, item, itemIndex)
+                            }
+                            onBlur={() => handleDragHandleBlur(group.key, item.id)}
+                          >
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 16 16"
+                              fill="currentColor"
+                              aria-hidden="true"
                             >
-                              #{displayRank}
-                            </button>
-                          ) : (
-                            <span className="rank-badge" aria-label="Global rank #1 of 1">
-                              #{displayRank}
-                            </span>
-                          )}
-                          {canReorder && (
-                            <button
-                              type="button"
-                              className="drag-handle"
-                              aria-label={`Reorder ${item.name} in ${group.label}`}
-                              aria-pressed={isKeyboardGrabbed}
-                              title="Drag to reorder (or press Space and use arrow keys)"
-                              onPointerDown={(e) =>
-                                handleDragHandlePointerDown(e, group, item, itemIndex)
-                              }
-                              onKeyDown={(e) =>
-                                handleDragHandleKeyDown(e, group, item, itemIndex)
-                              }
-                              onBlur={() => handleDragHandleBlur(group.key, item.id)}
-                            >
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 16 16"
-                                fill="currentColor"
-                                aria-hidden="true"
-                              >
-                                <circle cx="5" cy="3" r="1.4" />
-                                <circle cx="11" cy="3" r="1.4" />
-                                <circle cx="5" cy="8" r="1.4" />
-                                <circle cx="11" cy="8" r="1.4" />
-                                <circle cx="5" cy="13" r="1.4" />
-                                <circle cx="11" cy="13" r="1.4" />
-                              </svg>
-                            </button>
-                          )}
+                              <circle cx="5" cy="3" r="1.4" />
+                              <circle cx="11" cy="3" r="1.4" />
+                              <circle cx="5" cy="8" r="1.4" />
+                              <circle cx="11" cy="8" r="1.4" />
+                              <circle cx="5" cy="13" r="1.4" />
+                              <circle cx="11" cy="13" r="1.4" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                      <TitleThumbnail name={item.name} posterPath={item.posterPath} />
+                      <div className="card-title-block">
+                        <h3 className="card-title">
+                          <TmdbTitleLink
+                            name={item.name}
+                            mediaType={item.mediaType}
+                            tmdbId={item.tmdbId}
+                          />
+                        </h3>
+                        <div className="card-subtitle">
+                          {item.mediaType === 'series'
+                            ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`
+                            : 'Movie'}
+                          {item.releaseYear ? ` · ${item.releaseYear}` : ''}
                         </div>
-                        <TitleThumbnail name={item.name} posterPath={item.posterPath} />
-                        <div className="card-title-block">
-                          <h3 className="card-title">
-                            <TmdbTitleLink
-                              name={item.name}
-                              mediaType={item.mediaType}
-                              tmdbId={item.tmdbId}
-                            />
-                          </h3>
-                          <div className="card-subtitle">
-                            {item.mediaType === 'series'
-                              ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`
-                              : 'Movie'}
-                            {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                        {canReorder && (
+                          <div className="reorder-hint" aria-hidden="true">
+                            {isKeyboardGrabbed
+                              ? 'Arrows to move · Space to drop · Esc to cancel'
+                              : 'Space to reorder'}
                           </div>
-                          {isConfirmedEnd && (
-                            <div className="card-ended">
-                              Latest season ended {item.finaleDate}
-                            </div>
-                          )}
-                          {canReorder && (
-                            <div className="reorder-hint" aria-hidden="true">
-                              {isKeyboardGrabbed
-                                ? 'Arrows to move · Space to drop · Esc to cancel'
-                                : 'Space to reorder'}
-                            </div>
-                          )}
-                        </div>
+                        )}
                       </div>
                       <div className="card-top-right">
                         {selectedService && (
@@ -1331,26 +1324,37 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                           </svg>
                         </button>
                       </div>
+                      {(isConfirmedEnd || hasBadges) && (
+                        <div className="card-status-row">
+                          {isConfirmedEnd && (
+                            <div className="card-ended">
+                              Latest season ended {item.finaleDate}
+                            </div>
+                          )}
+                          {hasBadges && (
+                            <div className="badge-row">
+                              {showConfidenceBadge && (
+                                <span className={confidenceBadgeClass(item.dateConfidence)}>
+                                  {formatConfidenceLabel(item.dateConfidence)}
+                                  {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
+                                </span>
+                              )}
+                              {item.partSummary && (
+                                <span className="badge badge-warn">{item.partSummary}</span>
+                              )}
+                              {showSeriesFallback && (
+                                <span
+                                  className="badge"
+                                  title="TMDB lacked season-level provider data"
+                                >
+                                  Series-level availability
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-
-                    {hasBadges && (
-                      <div className="badge-row">
-                        {showConfidenceBadge && (
-                          <span className={confidenceBadgeClass(item.dateConfidence)}>
-                            {formatConfidenceLabel(item.dateConfidence)}
-                            {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
-                          </span>
-                        )}
-                        {item.partSummary && (
-                          <span className="badge badge-warn">{item.partSummary}</span>
-                        )}
-                        {showSeriesFallback && (
-                          <span className="badge" title="TMDB lacked season-level provider data">
-                            Series-level availability
-                          </span>
-                        )}
-                      </div>
-                    )}
 
                     {item.notes && <div className="card-meta">Note: {item.notes}</div>}
 
