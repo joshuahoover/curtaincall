@@ -182,6 +182,39 @@ body {
   cursor: not-allowed;
 }
 
+.btn-icon-subtle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-icon-subtle:hover:not(:disabled),
+.btn-icon-subtle:focus-visible:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-muted);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.btn-icon-subtle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-icon-subtle:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .main-content {
   flex: 1;
   padding: 20px 0 36px;
@@ -258,8 +291,9 @@ textarea {
 
 .group-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin: 0 0 12px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
@@ -268,6 +302,14 @@ textarea {
 .group-header h2 {
   margin: 0;
   font-size: 1.05rem;
+  min-width: 0;
+}
+
+.group-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .group-count {
@@ -367,13 +409,57 @@ html.is-dragging-watchlist * {
   user-select: none !important;
 }
 
+.card-order-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 24px;
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rank-badge-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.rank-badge-btn:hover,
+.rank-badge-btn:focus-visible {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-muted));
+}
+
+.rank-badge-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .drag-handle {
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -598,9 +684,17 @@ html.is-dragging-watchlist * {
   padding: 4px 6px;
 }
 
-.card-controls select:last-child {
+.card-controls select:last-of-type {
   flex: 1 1 110px;
   min-width: 0;
+}
+
+.card-quick-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
 }
 
 .empty-state {
@@ -802,6 +896,311 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Batch Reorder Modal */
+dialog.reorder-dialog {
+  width: min(560px, calc(100vw - 20px));
+  max-height: calc(100dvh - 24px);
+}
+
+.reorder-modal-header {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.reorder-modal-heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.reorder-modal-heading h1 {
+  text-wrap: balance;
+}
+
+.reorder-modal-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.reorder-close-btn {
+  flex-shrink: 0;
+}
+
+.reorder-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.reorder-search-input {
+  flex: 1;
+  min-width: 0;
+  font-size: max(1rem, 1em);
+  padding: 6px 10px;
+}
+
+.reorder-search-count {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.reorder-form {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.reorder-banner {
+  margin: 10px 16px 0;
+}
+
+/* Non-layout-shifting unsaved changes guard above sticky footer */
+.reorder-discard-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger-text) 35%, var(--border));
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.reorder-discard-bar.is-visible {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+}
+
+.reorder-discard-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--danger-text);
+}
+
+.reorder-discard-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reorder-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.reorder-empty-filter {
+  margin: 24px 8px;
+  text-align: center;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.reorder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reorder-row {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.reorder-row.is-edited {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+}
+
+.reorder-row.is-invalid {
+  border-color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger-bg) 55%, var(--bg));
+}
+
+.reorder-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.reorder-input-wrap {
+  flex-shrink: 0;
+}
+
+.reorder-rank-input {
+  width: 3.75rem;
+  padding: 5px 6px;
+  text-align: center;
+  font-size: max(1rem, 1em);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+  min-height: 36px;
+}
+
+.reorder-rank-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.reorder-rank-input[aria-invalid='true'] {
+  border-color: var(--danger-text);
+}
+
+.reorder-row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.reorder-row-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+
+.reorder-row-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.reorder-preview-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--info-text);
+  white-space: nowrap;
+}
+
+.reorder-row-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.reorder-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.reorder-field-error {
+  margin: 4px 0 0;
+  font-size: 0.78rem;
+  color: var(--danger-text);
+}
+
+.reorder-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 16px max(10px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.reorder-footer-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reorder-summary-text {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.reorder-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+@media (pointer: coarse) {
+  .btn-icon-subtle,
+  .drag-handle,
+  .rank-badge-btn,
+  .reorder-close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .group-reorder-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .reorder-rank-input {
+    min-height: 44px;
+    width: 4.1rem;
+  }
+}
+
+@media (max-width: 680px) {
+  .app-shell {
+    padding: 0 12px;
+  }
+
+  dialog.reorder-dialog {
+    width: calc(100vw - 12px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .reorder-modal-header,
+  .reorder-search,
+  .reorder-footer {
+    padding-inline: 12px;
+  }
+
+  .reorder-list-scroll {
+    padding-inline: 8px;
+  }
 }
 
 .app-footer {

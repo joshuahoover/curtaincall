@@ -13,8 +13,15 @@ import {
   getSelectableProviders,
   getWatchlistProviderOptions,
 } from '../domain/grouping';
+import {
+  computeEdgeAutoScrollDelta,
+  mergeReorderedSubset,
+  moveItemToEdge,
+  reorderArray,
+} from '../domain/ordering';
 import { api, ProviderDto } from './api';
 import { TmdbTitleLink } from './TmdbTitleLink';
+import { WatchlistReorderModal } from './WatchlistReorderModal';
 
 interface WatchlistViewProps {
   refreshSignal: number;
@@ -186,22 +193,6 @@ function resolveSelectedService(
   };
 }
 
-function reorderArray<T>(items: T[], fromIndex: number, toIndex: number): T[] {
-  if (
-    fromIndex === toIndex ||
-    fromIndex < 0 ||
-    toIndex < 0 ||
-    fromIndex >= items.length ||
-    toIndex >= items.length
-  ) {
-    return items;
-  }
-  const next = [...items];
-  const [moved] = next.splice(fromIndex, 1);
-  next.splice(toIndex, 0, moved!);
-  return next;
-}
-
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -224,6 +215,7 @@ interface ActivePointerDrag {
   itemId: string;
   itemName: string;
   sourceIndex: number;
+  visibleItemIds: string[];
   handleEl: HTMLButtonElement;
   cardEl: HTMLElement;
   gridEl: HTMLElement;
@@ -233,6 +225,7 @@ interface ActivePointerDrag {
   startScrollY: number;
   lastClientX: number;
   lastClientY: number;
+  hasMovedPointer: boolean;
   rects: SnapshotRect[];
   dropIndex: number | null;
   dropIndicatorEl: HTMLElement | null;
@@ -361,12 +354,18 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const [busyId, setBusyId] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState('');
   const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrabState | null>(null);
+  const [reorderModalState, setReorderModalState] = useState<{
+    groupKey: string;
+    focusItemId: string | null;
+  } | null>(null);
 
   const hasLoadedRef = useRef(false);
   const requestSeqRef = useRef(0);
   const skipNextLoadRef = useRef(false);
   const groupsRef = useRef<WatchlistGroup[]>(groups);
   const activeDragRef = useRef<ActivePointerDrag | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const lastAutoScrollTsRef = useRef<number>(0);
   const gridRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const announceTimerRef = useRef<number | null>(null);
   const ignoringBlurRef = useRef(false);
@@ -386,14 +385,22 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }, 30);
   }, []);
 
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       if (announceTimerRef.current !== null) {
         window.clearTimeout(announceTimerRef.current);
       }
+      stopAutoScroll();
       document.documentElement.classList.remove('is-dragging-watchlist');
     };
-  }, []);
+  }, [stopAutoScroll]);
 
   const loadData = useCallback(
     async (options?: { skipProviders?: boolean }) => {
@@ -448,7 +455,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       orderedItemIds: string[],
       previousGroups: WatchlistGroup[],
       switchToCustomSort: boolean,
-    ) => {
+    ): Promise<boolean> => {
       setError(null);
       if (switchToCustomSort) {
         skipNextLoadRef.current = true;
@@ -460,26 +467,32 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           group_key: groupKey,
           item_ids: orderedItemIds,
         });
+        return true;
       } catch (err) {
+        groupsRef.current = previousGroups;
         setGroups(previousGroups);
         setError(err instanceof Error ? err.message : 'Failed to save custom order');
+        return false;
       }
     },
     [groupBy],
   );
 
-  const commitGroupReorder = useCallback(
+  const commitGroupOrderIds = useCallback(
     (
       groupKey: string,
-      groupLabel: string,
-      fromIndex: number,
-      toIndex: number,
+      nextVisibleIds: string[],
+      announcement: string,
       releasedCardEl?: HTMLElement | null,
-    ) => {
-      if (fromIndex === toIndex) return;
+    ): Promise<boolean> => {
       const previousGroups = groupsRef.current;
       const targetGroup = previousGroups.find((g) => g.key === groupKey);
-      if (!targetGroup) return;
+      if (!targetGroup) return Promise.resolve(false);
+
+      const fullIds = targetGroup.items.map((item) => item.id);
+      const mergedFullIds = mergeReorderedSubset(fullIds, nextVisibleIds);
+      const orderChanged = mergedFullIds.some((id, idx) => id !== fullIds[idx]);
+      if (!orderChanged) return Promise.resolve(true);
 
       const gridEl = gridRefs.current.get(groupKey) ?? null;
       const previousRects = new Map<string, DOMRect>();
@@ -490,8 +503,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         }
       }
 
-      const movedItem = targetGroup.items[fromIndex];
-      const nextItems = reorderArray(targetGroup.items, fromIndex, toIndex);
+      const byId = new Map(targetGroup.items.map((item) => [item.id, item]));
+      const nextItems = mergedFullIds
+        .map((id) => byId.get(id))
+        .filter((item): item is WatchlistItemView => item !== undefined);
+
       const nextGroups = previousGroups.map((g) =>
         g.key === groupKey ? { ...g, items: nextItems } : g,
       );
@@ -503,13 +519,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         animateFlip(gridEl, previousRects, releasedCardEl);
       });
 
-      if (movedItem) {
-        announce(
-          `Moved ${movedItem.name} to position ${toIndex + 1} of ${nextItems.length} in ${groupLabel}.`,
-        );
-      }
+      announce(announcement);
 
-      void persistGroupOrder(
+      return persistGroupOrder(
         groupKey,
         nextItems.map((i) => i.id),
         previousGroups,
@@ -519,6 +531,65 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     [announce, persistGroupOrder, sort],
   );
 
+  const commitGroupReorder = useCallback(
+    (
+      groupKey: string,
+      groupLabel: string,
+      visibleItemIds: string[],
+      fromIndex: number,
+      toIndex: number,
+      movedItemName: string,
+      releasedCardEl?: HTMLElement | null,
+    ) => {
+      if (fromIndex === toIndex) return;
+      const nextVisibleIds = reorderArray(visibleItemIds, fromIndex, toIndex);
+      void commitGroupOrderIds(
+        groupKey,
+        nextVisibleIds,
+        `Moved ${movedItemName} to position ${toIndex + 1} of ${nextVisibleIds.length} in ${groupLabel}.`,
+        releasedCardEl,
+      );
+    },
+    [commitGroupOrderIds],
+  );
+
+  const handleQuickMoveEdge = useCallback(
+    (
+      group: WatchlistGroup,
+      item: WatchlistItemView,
+      itemIndex: number,
+      edge: 'top' | 'bottom',
+    ) => {
+      if (group.items.length < 2) return;
+      if (edge === 'top' && itemIndex === 0) return;
+      if (edge === 'bottom' && itemIndex === group.items.length - 1) return;
+
+      const nextVisibleIds = moveItemToEdge(
+        group.items.map((i) => i.id),
+        itemIndex,
+        edge,
+      );
+      const targetPosition = edge === 'top' ? 1 : group.items.length;
+      void commitGroupOrderIds(
+        group.key,
+        nextVisibleIds,
+        `Moved ${item.name} to ${edge === 'top' ? 'top (#1)' : `bottom (#${targetPosition})`} in ${group.label}.`,
+      );
+    },
+    [commitGroupOrderIds],
+  );
+
+  const handleApplyBatchOrder = useCallback(
+    (groupKey: string, groupLabel: string, orderedVisibleIds: string[]): Promise<boolean> => {
+      return commitGroupOrderIds(
+        groupKey,
+        orderedVisibleIds,
+        `Updated order for ${orderedVisibleIds.length} titles in ${groupLabel}.`,
+      );
+    },
+    [commitGroupOrderIds],
+  );
+
   const clearPointerDragIndicator = (drag: ActivePointerDrag) => {
     if (drag.dropIndicatorEl) {
       delete drag.dropIndicatorEl.dataset.dropSide;
@@ -526,40 +597,115 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }
   };
 
-  const endPointerDrag = useCallback((cancel: boolean) => {
-    const drag = activeDragRef.current;
-    if (!drag) return;
-    activeDragRef.current = null;
+  const updatePointerDragVisuals = useCallback((drag: ActivePointerDrag) => {
+    const scrollDeltaX = window.scrollX - drag.startScrollX;
+    const scrollDeltaY = window.scrollY - drag.startScrollY;
+    const dx = drag.lastClientX - drag.startClientX + scrollDeltaX;
+    const dy = drag.lastClientY - drag.startClientY + scrollDeltaY;
+    drag.cardEl.style.transform = `translate(${dx}px, ${dy}px) scale(1.02)`;
 
-    document.documentElement.classList.remove('is-dragging-watchlist');
+    const target = computeDropTargetFromPointer(
+      drag.rects,
+      scrollDeltaX,
+      scrollDeltaY,
+      drag.lastClientX,
+      drag.lastClientY,
+      drag.sourceIndex,
+    );
+
     clearPointerDragIndicator(drag);
-
-    drag.cardEl.classList.remove('is-dragging');
-    drag.cardEl.style.transform = '';
-
-    if (drag.handleEl.hasPointerCapture(drag.pointerId)) {
-      try {
-        drag.handleEl.releasePointerCapture(drag.pointerId);
-      } catch {
-        // Ignore if capture was already released
+    if (target) {
+      drag.dropIndex = target.targetIndex;
+      const indicatorRect = drag.rects[target.indicatorIndex];
+      if (indicatorRect) {
+        const indicatorCard = drag.gridEl.querySelector<HTMLElement>(
+          `[data-item-id="${CSS.escape(indicatorRect.itemId)}"]`,
+        );
+        if (indicatorCard) {
+          indicatorCard.dataset.dropSide = target.side;
+          drag.dropIndicatorEl = indicatorCard;
+        }
       }
+    } else {
+      drag.dropIndex = null;
     }
+  }, []);
 
-    if (cancel) {
-      announce(`Cancelled reordering ${drag.itemName}.`);
-      return;
-    }
+  const startAutoScrollLoop = useCallback(() => {
+    stopAutoScroll();
+    lastAutoScrollTsRef.current = window.performance.now();
 
-    if (drag.dropIndex !== null && drag.dropIndex !== drag.sourceIndex) {
-      commitGroupReorder(
-        drag.groupKey,
-        drag.groupLabel,
-        drag.sourceIndex,
-        drag.dropIndex,
-        drag.cardEl,
-      );
-    }
-  }, [announce, commitGroupReorder]);
+    const tick = (now: number) => {
+      const drag = activeDragRef.current;
+      if (!drag) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+
+      const dtSeconds = Math.min((now - lastAutoScrollTsRef.current) / 1000, 0.05);
+      lastAutoScrollTsRef.current = now;
+
+      if (drag.hasMovedPointer) {
+        const deltaY = computeEdgeAutoScrollDelta(
+          drag.lastClientY,
+          window.innerHeight,
+          dtSeconds,
+        );
+        if (deltaY !== 0) {
+          const prevScrollY = window.scrollY;
+          window.scrollBy(0, deltaY);
+          if (window.scrollY !== prevScrollY) {
+            updatePointerDragVisuals(drag);
+          }
+        }
+      }
+
+      autoScrollRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    autoScrollRafRef.current = window.requestAnimationFrame(tick);
+  }, [stopAutoScroll, updatePointerDragVisuals]);
+
+  const endPointerDrag = useCallback(
+    (cancel: boolean) => {
+      const drag = activeDragRef.current;
+      if (!drag) return;
+      activeDragRef.current = null;
+      stopAutoScroll();
+
+      document.documentElement.classList.remove('is-dragging-watchlist');
+      clearPointerDragIndicator(drag);
+
+      drag.cardEl.classList.remove('is-dragging');
+      drag.cardEl.style.transform = '';
+
+      if (drag.handleEl.hasPointerCapture(drag.pointerId)) {
+        try {
+          drag.handleEl.releasePointerCapture(drag.pointerId);
+        } catch {
+          // Ignore if capture was already released
+        }
+      }
+
+      if (cancel) {
+        announce(`Cancelled reordering ${drag.itemName}.`);
+        return;
+      }
+
+      if (drag.dropIndex !== null && drag.dropIndex !== drag.sourceIndex) {
+        commitGroupReorder(
+          drag.groupKey,
+          drag.groupLabel,
+          drag.visibleItemIds,
+          drag.sourceIndex,
+          drag.dropIndex,
+          drag.itemName,
+          drag.cardEl,
+        );
+      }
+    },
+    [announce, commitGroupReorder, stopAutoScroll],
+  );
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -568,38 +714,14 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
 
       drag.lastClientX = e.clientX;
       drag.lastClientY = e.clientY;
-
-      const scrollDeltaX = window.scrollX - drag.startScrollX;
-      const scrollDeltaY = window.scrollY - drag.startScrollY;
-      const dx = e.clientX - drag.startClientX + scrollDeltaX;
-      const dy = e.clientY - drag.startClientY + scrollDeltaY;
-      drag.cardEl.style.transform = `translate(${dx}px, ${dy}px) scale(1.02)`;
-
-      const target = computeDropTargetFromPointer(
-        drag.rects,
-        scrollDeltaX,
-        scrollDeltaY,
-        e.clientX,
-        e.clientY,
-        drag.sourceIndex,
-      );
-
-      clearPointerDragIndicator(drag);
-      if (target) {
-        drag.dropIndex = target.targetIndex;
-        const indicatorRect = drag.rects[target.indicatorIndex];
-        if (indicatorRect) {
-          const indicatorCard = drag.gridEl.querySelector<HTMLElement>(
-            `[data-item-id="${CSS.escape(indicatorRect.itemId)}"]`,
-          );
-          if (indicatorCard) {
-            indicatorCard.dataset.dropSide = target.side;
-            drag.dropIndicatorEl = indicatorCard;
-          }
-        }
-      } else {
-        drag.dropIndex = null;
+      if (
+        !drag.hasMovedPointer &&
+        Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 6
+      ) {
+        drag.hasMovedPointer = true;
       }
+
+      updatePointerDragVisuals(drag);
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -631,7 +753,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       document.removeEventListener('pointercancel', onPointerCancel);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [endPointerDrag]);
+  }, [endPointerDrag, updatePointerDragVisuals]);
 
   const handleDragHandlePointerDown = (
     e: React.PointerEvent<HTMLButtonElement>,
@@ -681,6 +803,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       itemId: item.id,
       itemName: item.name,
       sourceIndex,
+      visibleItemIds: group.items.map((gItem) => gItem.id),
       handleEl,
       cardEl,
       gridEl,
@@ -690,10 +813,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       startScrollY: window.scrollY,
       lastClientX: e.clientX,
       lastClientY: e.clientY,
+      hasMovedPointer: false,
       rects,
       dropIndex: null,
       dropIndicatorEl: null,
     };
+
+    startAutoScrollLoop();
   };
 
   const handleDragHandleKeyDown = (
@@ -711,12 +837,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     if (!isGrabbed) {
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
+        const fullGroup = groupsRef.current.find((g) => g.key === group.key);
         setKeyboardGrab({
           groupKey: group.key,
           groupLabel: group.label,
           itemId: item.id,
           itemName: item.name,
-          initialItemIds: group.items.map((i) => i.id),
+          initialItemIds: (fullGroup ?? group).items.map((i) => i.id),
           hasMoved: false,
         });
         announce(
@@ -793,10 +920,25 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }
 
     ignoringBlurRef.current = true;
-    const nextItems = reorderArray(group.items, currentIndex, nextIndex);
-    const nextGroups = groupsRef.current.map((g) =>
-      g.key === group.key ? { ...g, items: nextItems } : g,
+    const nextVisibleIds = reorderArray(
+      group.items.map((i) => i.id),
+      currentIndex,
+      nextIndex,
     );
+    const nextGroups = groupsRef.current.map((g) => {
+      if (g.key !== group.key) return g;
+      const mergedFullIds = mergeReorderedSubset(
+        g.items.map((i) => i.id),
+        nextVisibleIds,
+      );
+      const byId = new Map(g.items.map((i) => [i.id, i]));
+      return {
+        ...g,
+        items: mergedFullIds
+          .map((id) => byId.get(id))
+          .filter((x): x is WatchlistItemView => x !== undefined),
+      };
+    });
     groupsRef.current = nextGroups;
     setGroups(nextGroups);
     setKeyboardGrab((prev) => (prev ? { ...prev, hasMoved: true } : prev));
@@ -810,7 +952,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     });
 
     announce(
-      `Moved ${item.name} to position ${nextIndex + 1} of ${nextItems.length} in ${group.label}.`,
+      `Moved ${item.name} to position ${nextIndex + 1} of ${group.items.length} in ${group.label}.`,
     );
   };
 
@@ -898,6 +1040,17 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       }),
     [groups, providerFilter, groupBy, includeAddons],
   );
+
+  const reorderModalGroup = useMemo(() => {
+    if (!reorderModalState) return null;
+    const found = visibleGroups.find((g) => g.key === reorderModalState.groupKey);
+    return found && found.items.length > 1 ? found : null;
+  }, [reorderModalState, visibleGroups]);
+
+  const reorderModalFilterNote =
+    groupBy === 'end_date' && providerFilter && selectedProviderLabel
+      ? `Filtered to ${selectedProviderLabel}; hidden titles keep their slots.`
+      : undefined;
 
   return (
     <section aria-label="Watchlist">
@@ -1008,9 +1161,23 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <div className="group-section" key={group.key}>
             <div className="group-header">
               <h2>{group.label}</h2>
-              <span className="group-count">
-                {group.items.length} {group.items.length === 1 ? 'title' : 'titles'}
-              </span>
+              <div className="group-header-meta">
+                <span className="group-count">
+                  {group.items.length} {group.items.length === 1 ? 'title' : 'titles'}
+                </span>
+                {group.items.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm group-reorder-btn"
+                    aria-label={`Reorder titles in ${group.label}`}
+                    onClick={() =>
+                      setReorderModalState({ groupKey: group.key, focusItemId: null })
+                    }
+                  >
+                    Reorder
+                  </button>
+                )}
+              </div>
             </div>
 
             <div
@@ -1062,37 +1229,59 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                   >
                     <div className="card-top">
                       <div className="card-header-main">
-                        {canReorder && (
-                          <button
-                            type="button"
-                            className="drag-handle"
-                            aria-label={`Reorder ${item.name} in ${group.label}`}
-                            aria-pressed={isKeyboardGrabbed}
-                            title="Drag to reorder (or press Space and use arrow keys)"
-                            onPointerDown={(e) =>
-                              handleDragHandlePointerDown(e, group, item, itemIndex)
-                            }
-                            onKeyDown={(e) =>
-                              handleDragHandleKeyDown(e, group, item, itemIndex)
-                            }
-                            onBlur={() => handleDragHandleBlur(group.key, item.id)}
-                          >
-                            <svg
-                              width="14"
-                              height="14"
-                              viewBox="0 0 16 16"
-                              fill="currentColor"
-                              aria-hidden="true"
+                        <div className="card-order-rail">
+                          {canReorder ? (
+                            <button
+                              type="button"
+                              className="rank-badge rank-badge-btn"
+                              aria-label={`Position ${itemIndex + 1} of ${group.items.length} for ${item.name}. Open batch reorder`}
+                              title={`Position #${itemIndex + 1} — tap to edit order`}
+                              onClick={() =>
+                                setReorderModalState({
+                                  groupKey: group.key,
+                                  focusItemId: item.id,
+                                })
+                              }
                             >
-                              <circle cx="5" cy="3" r="1.4" />
-                              <circle cx="11" cy="3" r="1.4" />
-                              <circle cx="5" cy="8" r="1.4" />
-                              <circle cx="11" cy="8" r="1.4" />
-                              <circle cx="5" cy="13" r="1.4" />
-                              <circle cx="11" cy="13" r="1.4" />
-                            </svg>
-                          </button>
-                        )}
+                              #{itemIndex + 1}
+                            </button>
+                          ) : (
+                            <span className="rank-badge" aria-label="Position 1 of 1">
+                              #1
+                            </span>
+                          )}
+                          {canReorder && (
+                            <button
+                              type="button"
+                              className="drag-handle"
+                              aria-label={`Reorder ${item.name} in ${group.label}`}
+                              aria-pressed={isKeyboardGrabbed}
+                              title="Drag to reorder (or press Space and use arrow keys)"
+                              onPointerDown={(e) =>
+                                handleDragHandlePointerDown(e, group, item, itemIndex)
+                              }
+                              onKeyDown={(e) =>
+                                handleDragHandleKeyDown(e, group, item, itemIndex)
+                              }
+                              onBlur={() => handleDragHandleBlur(group.key, item.id)}
+                            >
+                              <svg
+                                width="14"
+                                height="14"
+                                viewBox="0 0 16 16"
+                                fill="currentColor"
+                                aria-hidden="true"
+                              >
+                                <circle cx="5" cy="3" r="1.4" />
+                                <circle cx="11" cy="3" r="1.4" />
+                                <circle cx="5" cy="8" r="1.4" />
+                                <circle cx="11" cy="8" r="1.4" />
+                                <circle cx="5" cy="13" r="1.4" />
+                                <circle cx="11" cy="13" r="1.4" />
+                              </svg>
+                            </button>
+                          )}
+                        </div>
                         <TitleThumbnail name={item.name} posterPath={item.posterPath} />
                         <div className="card-title-block">
                           <h3 className="card-title">
@@ -1233,6 +1422,59 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                           </option>
                         ))}
                       </select>
+
+                      {canReorder && (
+                        <div className="card-quick-move">
+                          <button
+                            type="button"
+                            className="btn-icon-subtle"
+                            disabled={isBusy || itemIndex === 0}
+                            aria-label={`Move ${item.name} to top of ${group.label}`}
+                            title="Move to top"
+                            onClick={() => handleQuickMoveEdge(group, item, itemIndex, 'top')}
+                          >
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M5 5h14" />
+                              <path d="M12 19V9" />
+                              <path d="m7 14 5-5 5 5" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-icon-subtle"
+                            disabled={isBusy || itemIndex === group.items.length - 1}
+                            aria-label={`Move ${item.name} to bottom of ${group.label}`}
+                            title="Move to bottom"
+                            onClick={() => handleQuickMoveEdge(group, item, itemIndex, 'bottom')}
+                          >
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M5 19h14" />
+                              <path d="M12 5v10" />
+                              <path d="m7 10 5 5 5-5" />
+                            </svg>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </article>
                 );
@@ -1241,6 +1483,14 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           </div>
         ))
       )}
+
+      <WatchlistReorderModal
+        group={reorderModalGroup}
+        initialFocusItemId={reorderModalState?.focusItemId ?? null}
+        filterNote={reorderModalFilterNote}
+        onClose={() => setReorderModalState(null)}
+        onApply={handleApplyBatchOrder}
+      />
     </section>
   );
 }
