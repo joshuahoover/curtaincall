@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   UNAVAILABLE_SERVICE_GROUP,
   type DateConfidence,
@@ -186,23 +186,47 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
+  const requestSeqRef = useRef(0);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [wlRes, provRes] = await Promise.all([
-        api.getWatchlist({ groupBy, sort, includeAddons, includeInactive }),
-        api.getProviders(),
-      ]);
-      setGroups(wlRes.groups);
-      setProviders(provRes.providers);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load watchlist');
-    } finally {
-      setLoading(false);
-    }
-  }, [groupBy, sort, includeAddons, includeInactive]);
+  const loadData = useCallback(
+    async (options?: { skipProviders?: boolean }) => {
+      const requestId = ++requestSeqRef.current;
+      if (!hasLoadedRef.current) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        if (options?.skipProviders && hasLoadedRef.current) {
+          const wlRes = await api.getWatchlist({
+            groupBy,
+            sort,
+            includeAddons,
+            includeInactive,
+          });
+          if (requestId !== requestSeqRef.current) return;
+          setGroups(wlRes.groups);
+        } else {
+          const [wlRes, provRes] = await Promise.all([
+            api.getWatchlist({ groupBy, sort, includeAddons, includeInactive }),
+            api.getProviders(),
+          ]);
+          if (requestId !== requestSeqRef.current) return;
+          setGroups(wlRes.groups);
+          setProviders(provRes.providers);
+        }
+        hasLoadedRef.current = true;
+      } catch (err) {
+        if (requestId !== requestSeqRef.current) return;
+        setError(err instanceof Error ? err.message : 'Failed to load watchlist');
+      } finally {
+        if (requestId === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [groupBy, sort, includeAddons, includeInactive],
+  );
 
   useEffect(() => {
     void loadData();
@@ -220,7 +244,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     setError(null);
     try {
       await api.updateWatchlistItem(item.id, patch);
-      await loadData();
+      await loadData({ skipProviders: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Update failed');
     } finally {
@@ -233,7 +257,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     setError(null);
     try {
       await api.deleteWatchlistItem(id);
-      await loadData();
+      await loadData({ skipProviders: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed');
     } finally {
