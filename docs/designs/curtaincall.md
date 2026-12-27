@@ -1,38 +1,38 @@
 # CurtainCall — Personal TV & Movie Watchlist with Service & Finale-Date Grouping
 
 *   **Author:** Joshua Hoover
-*   **Status:** Proposed (Post-Review Revision)
+*   **Status:** Proposed
 *   **Date:** 2026-12-26
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-CurtainCall is a private, single-user web application for a viewer in the United States. It replaces a manually maintained watchlist of TV series (and movies) heard about through podcasts, articles, and word of mouth. CurtainCall looks up US streaming availability and latest-season full-availability (end) dates automatically, surfaces candidate titles from user-configured RSS/Atom feeds in a review inbox, scores each title deterministically with a plain-English breakdown, and lets the user group and sort their list by US streaming service, season end date, and recommendation score.
+CurtainCall is a private, single-user web application for a viewer in the United States. It replaces a manually maintained watchlist of TV series and movies heard about through podcasts, articles, and word of mouth. CurtainCall automatically resolves US streaming availability and latest-season completion dates (the date all episodes are available to stream, stored as `finale_date`), and collects candidate titles from user-configured RSS/Atom feeds in a review inbox. Each title receives a deterministic 0–100 score with plain-English reasons, and the watchlist can be grouped and sorted by US streaming service, season completion date, or score.
 
-This is a **personal project first**. Commercial release is not a V1 goal.
+V1 targets personal use only; commercial release is out of scope.
 
 ## The Problem
 
-Maintaining a long watchlist across fragmented US streaming services is currently a manual chore:
+Maintaining a long watchlist across fragmented US streaming services requires manual upkeep:
 
 *   A viewer hears about shows through podcasts, reviews, articles, and word of mouth and records them in a private list.
-*   To avoid paying for an active service before a season is finished—or losing track of what is on which service—the viewer manually looks up and updates each series' **US streaming service** and **latest-season finale / full-availability date**.
+*   To avoid paying for an active service before a season is finished—or losing track of what is on which service—the viewer manually looks up and updates each series' **US streaming service** and **season completion date**.
 *   Existing TV and movie apps do not fit this workflow:
     *   **Social-first trackers (e.g., Letterboxd):** Optimize for feeds, followers, and public reviews rather than private season-completion planning.
     *   **History-first trackers (e.g., Trakt):** Optimize for logging watched episodes rather than source-backed discovery and binge-ready grouping.
-    *   **Availability aggregators (e.g., JustWatch, Reelgood):** Answer "where does this stream today?" but do not organize a personal queue around latest-season completion dates, podcast/critic attribution, or transparent fit scores.
+    *   **Availability aggregators (e.g., JustWatch, Reelgood):** Answer "where does this stream today?" but do not organize a personal queue around season completion dates, podcast/critic attribution, or transparent fit scores.
 *   Manual dates drift whenever a show splits a season into two parts, takes a hiatus, adds episodes, or changes streaming services.
 
 ## Goals
 
-*   **Eliminate manual lookup for saved titles:** Given a series or movie added to the watchlist, automatically resolve its current US streaming service (`region='US'`), tier classification (base subscription, add-on channel, or free with ads), and latest-season run dates / full-availability date.
-*   **Make finale-date uncertainty explicit:** Label every season end date with its canonical `date_confidence` state (`confirmed`, `estimated`, `all_at_once_drop`, `hiatus_tbd`, or `split_part_pending`) and a `last_checked_at` timestamp.
-*   **Support binge-ready grouping and sorting:** Let the user **group** their watchlist by US streaming service or by season end-date horizon, and **sort** by service, season end date, or recommendation score.
-*   **Source-backed discovery via review inbox:** Poll user-configured RSS/Atom feeds (podcasts, critic reviews, newsletters) into a review inbox (`pending`) with attribution snippets and outbound links—never copying full articles or transcripts.
-*   **Transparent deterministic fit scoring:** Compute a reproducible 0–100 recommendation score from explicit weights and show the plain-English reasons behind the score.
+*   **Automate routine metadata lookups for saved titles:** Given a series or movie added to the watchlist, resolve its current US streaming service (`region='US'`), tier classification (base subscription, add-on channel, or free with ads), and season completion date (`finale_date`), with manual provider override support when upstream feeds misclassify a tier.
+*   **Make date uncertainty explicit:** Label every season completion date with its canonical `date_confidence` state (`confirmed`, `estimated`, `all_at_once_drop`, `hiatus_tbd`, or `split_part_pending`) and a `last_checked_at` timestamp.
+*   **Support binge-ready grouping and sorting:** Let the user **group** their watchlist by US streaming service or by rolling season completion-date bucket, and **sort** by service, season completion date, or recommendation score.
+*   **Source-backed discovery via review inbox:** Poll user-configured RSS/Atom feeds (podcasts, critic reviews, newsletters) into a review inbox (`pending`) with short attribution snippets (`<= 240` chars) and outbound links—never copying full articles or transcripts.
+*   **Transparent deterministic fit scoring:** Compute a reproducible 0–100 recommendation score from explicit weights and display how each factor affected the score.
 *   **Private, low-overhead use:** No social feeds and no required episode-by-episode logging.
-*   **Replaceable data-provider seam:** Keep metadata, US availability, and RSS feed ingestion behind TypeScript adapter interfaces so personal-tier APIs can be replaced by commercially licensed feeds later without rewriting domain logic.
+*   **Replaceable data-provider boundary:** Keep metadata, US availability, and RSS feed ingestion behind TypeScript adapter interfaces so personal-tier APIs can be replaced by commercially licensed feeds if commercial licensing is later required.
 
 ## Non-Goals
 
@@ -41,48 +41,50 @@ Maintaining a long watchlist across fragmented US streaming services is currentl
 *   **Direct subscription billing or cancellation management:** CurtainCall will not store payment credentials, track invoices, or cancel services on the user's behalf.
 *   **Social networking features:** No followers, public profiles, friend feeds, or community comment threads.
 *   **Household or multi-profile optimization:** Built for one individual viewer's taste and list.
-*   **Non-US streaming catalogs:** `region='US'` availability only. (TMDB does not distinguish contiguous US from Alaska/Hawaii/territories.)
+*   **Non-US streaming catalogs:** `region='US'` availability only (TMDB does not distinguish contiguous US from Alaska, Hawaii, or US territories).
 *   **Live sports and live news scheduling.**
 *   **Full-text redistribution of reviews or transcripts:** Link out to original reviews/episodes with brief attribution only.
-*   **LLM scoring or disambiguation in V1:** Deferred (see Alternative G) because deterministic matching plus a human-reviewed inbox avoids token cost, prompt-injection surface, and schema drift in V1.
+*   **LLM scoring or disambiguation in V1:** Deferred (see Alternative G) because deterministic matching plus a human-reviewed inbox avoids token cost, prompt-injection surface, and schema drift.
+*   **Second metadata provider (TVmaze) in V1:** Deferred (see Alternative J); TMDB's season endpoint already supplies per-episode `air_date` values, and `MetadataAdapter` keeps a second provider easy to add if gaps appear in practice.
 
-## Decisions Made (Resolved During Drafting & Review)
+## Decisions Made
 
 *   **Intake scope (Hybrid V1):** Manual quick-add plus curated RSS/Atom polling into a human-reviewed inbox (`pending` → `approved` / `dismissed`).
-*   **Scoring model (Deterministic V1):** Weighted 0–100 formula using seed-title genre overlap, watchlist/rating signals, configured source `trust_weight`, and TMDB baseline rating. No LLM dependency in V1.
-*   **Split-season & `TBD` bucketing:** Child `season_parts` rows model multi-part seasons; rolling date buckets eliminate calendar/rolling gaps.
-*   **V1 hosting target:** Single concrete stack — **Cloudflare Workers + D1 (SQLite) + Cron Triggers + Static Assets**, using **Hono** for routing, **React + Vite (TypeScript)** for the UI, **`fast-xml-parser`** for RSS/Atom parsing (no `DOMParser` in Workers), and **Vitest** for tests.
-*   **Auth:** Cloudflare Access (verifying `Cf-Access-Jwt-Assertion`) in production, with a local-only dev bypass flag (`ALLOW_LOCAL_DEV_AUTH=true` in `.dev.vars`, never enabled in production) and an explicit `CRON_SECRET` / Workers `scheduled` handler separation for refresh jobs.
+*   **Initial `sources` table:** Left empty in schema migrations; the user adds RSS/Atom feeds via `SettingsView` after deployment.
+*   **Scoring model (Deterministic V1):** Weighted 0–100 formula using canonical TMDB genre overlap, watchlist ratings (`>= 4`), explicit genre likes/avoids, dismissals, configured source `trust_weight`, and TMDB baseline rating. Computed on read with zero external calls.
+*   **Split-season & `TBD` bucketing:** Split seasons are derived directly from TMDB episode air-date patterns and stored on `seasons` (`date_confidence = 'split_part_pending'`, `part_summary`); rolling completion-date buckets (`<= 30d`, `31–90d`, `90+d`) prevent boundary gaps between fixed calendar periods.
+*   **V1 hosting & test stack:** **Cloudflare Workers + D1 (SQLite) + Cron Triggers + Static Assets**, using **Hono** for HTTP routing, **React + Vite (TypeScript)** for the UI, **`fast-xml-parser`** for RSS/Atom parsing, **`jose`** for RS256 Cloudflare Access JWT verification, and **Vitest + `@cloudflare/vitest-pool-workers`** so integration tests run directly against Miniflare D1 with foreign keys enforced.
+*   **Auth:** Cloudflare Access (`Cf-Access-Jwt-Assertion` verified via `jose` against Access JWKS) in production, failing closed if env vars are unset. Local dev bypass (`ALLOW_LOCAL_DEV_AUTH=true` in `.dev.vars`) is restricted strictly to `localhost` / `127.0.0.1` requests. Cloudflare Cron invokes `scheduled()` directly with no HTTP secret needed; manual `POST /api/admin/refresh` uses Cloudflare Access auth.
 
 ## Open Questions
 
-*   **Q2 — Initial configured source list:** Which specific podcasts, critic review sites, and newsletters will seed the `sources` table? Kept intentionally empty in the schema so the user can add real feeds via `SettingsView` after deployment.
+None.
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: Add a Title Heard About Elsewhere and See When It's Ready
 
-*   **Given:** The user hears about a new TV series on a podcast and opens CurtainCall.
-*   **When:** The user searches for and adds the series via `QuickAddModal`.
-*   **Then:** CurtainCall resolves and saves the US streaming service (`region='US'`, distinguishing `subscription_base`, `add_on_channel`, `free_with_ads`, or `rent_buy_excluded`), the latest non-special season's run dates and full-availability date with a `date_confidence` enum label and `last_checked_at` timestamp, plus an initial 0–100 score and `reasons[]`.
+*   **Given:** The user hears about a new TV series or movie on a podcast and opens CurtainCall.
+*   **When:** The user searches in `QuickAddModal`, previews the resolved US service and season completion date via `GET /api/titles/:mediaType/:tmdbId/preview`, and saves it to the watchlist.
+*   **Then:** CurtainCall persists the title, its US streaming availability (`region='US'`, distinguishing `subscription_base`, `add_on_channel`, `free_with_ads`, or `rent_buy_excluded`), the latest non-special season's run dates and season completion date (`finale_date`) with its `date_confidence` label and `last_checked_at` timestamp, plus its initial 0–100 score and `reasons[]`.
 
 ### CUJ 2: Group and Sort the Watchlist to Decide What to Watch or Subscribe To
 
 *   **Given:** The user has a watchlist of 20+ saved series and movies spanning multiple US streaming services, some complete and some airing weekly or split into parts.
-*   **When:** The user switches between grouping by **US streaming service** and grouping by **season end date**, and sorts by **recommendation score**, **season end date**, or **service**.
-*   **Then:** Titles regroup in the UI showing service tier (`subscription_base`, `add_on_channel`, `free_with_ads`), season completion status, and fit score. Split seasons whose Part 1 is complete while Part 2 is undated remain labeled `Part 1 ready / Part 2 TBD` inside `Hiatus / Split / TBD` rather than appearing fully complete.
+*   **When:** The user switches between grouping by **US streaming service** and grouping by **season completion date**, and sorts by **recommendation score**, **season completion date**, or **service**.
+*   **Then:** Titles regroup in the UI showing service tier (`subscription_base`, `add_on_channel`, `free_with_ads`), season completion status, and fit score. Split seasons whose first block is complete while later episodes are undated or separated by a hiatus stay in `Hiatus / Split / TBD` with a `part_summary` label (e.g., `Part 1 ready / Part 2 TBD`).
 
 ### CUJ 3: Review Candidates from Configured Sources (Inbox)
 
 *   **Given:** The user has configured seed titles/genres and one or more RSS/Atom sources in `SettingsView`.
-*   **When:** The scheduled RSS poller runs and finds candidate title mentions in feed items, and the user opens `InboxView`.
-*   **Then:** `InboxView` displays each `pending` mention with its US streaming service, expected/confirmed full-availability date, recommendation score, short attribution snippet, outbound link to the original item, and `Approve` (adds to watchlist) / `Dismiss` (records negative preference) actions.
+*   **When:** The scheduled RSS poller finds candidate title mentions in feed items and the user opens `InboxView`.
+*   **Then:** `InboxView` displays each `pending` mention with its US streaming service, season completion date, recommendation score, short attribution snippet, outbound link to the original item, and `Approve` (adds to watchlist) / `Dismiss` (records negative preference) actions.
 
 ### CUJ 4: Handle Mid-Season Date Shifts and Service Changes
 
-*   **Given:** A saved series is on the watchlist with `date_confidence = 'estimated'` and a finale date on Service A, and upstream metadata later moves the finale date or switches availability to Service B.
-*   **When:** The scheduled metadata refresh runs.
-*   **Then:** CurtainCall updates the season record, updates `last_changed_at` and `last_checked_at`, and moves the title into the updated group without deleting the user's watchlist state, rating, or notes.
+*   **Given:** A saved series (or movie) is on the watchlist on Service A, and upstream metadata later moves its season completion date or switches availability to Service B.
+*   **When:** The scheduled media refresh runs.
+*   **Then:** CurtainCall updates the season/title record, updates `last_changed_at` and `last_checked_at`, marks Service B active (`miss_count = 0`), increments `miss_count` on Service A (removing it after 3 consecutive misses), and moves the title into the updated group without deleting user state, rating, or notes.
 
 ## Technical Plan (Architecture)
 
@@ -93,7 +95,7 @@ Maintaining a long watchlist across fragmented US streaming services is currentl
 |               React + Vite SPA (Cloudflare Static Assets)         |
 |  - WatchlistView (Group: service | end_date; Sort: + score)       |
 |  - InboxView ("Suggested from sources": Approve / Dismiss)        |
-|  - QuickAddModal (search -> preview US service & finale date)     |
+|  - QuickAddModal (search -> preview US service & date -> save)    |
 |  - SettingsView (seed titles, genres, configured RSS sources)     |
 +-------------------------------+-----------------------------------+
                                 | HTTPS (Cloudflare Access JWT)
@@ -108,107 +110,125 @@ Maintaining a long watchlist across fragmented US streaming services is currentl
 | D1 Database   |   | Deterministic Scorer      |   | Bounded Batch |
 | (SQLite DDL)  |   | & Grouping Engine         |   | Refresh Jobs  |
 | - titles      |   | - 0..100 weighted score   |   | - RSS poller  |
-| - seasons     |   | - rolling date buckets    |   | - TMDB/TVmaze |
-| - season_parts|   | - provider tier filtering |   |   sync w/     |
-| - availability|   +-------------+-------------+   |   circuit     |
-| - sources     |                 |                 |   breaker     |
+| - seasons     |   | - rolling date buckets    |   | - TMDB series |
+| - providers   |   | - provider tier filtering |   |   & movie sync|
+| - availability|   +-------------+-------------+   | - hard 25-req |
+| - sources     |                 |                 |   budget cap  |
 | - mentions    |                 v                 +-------+-------+
 | - watchlist   |   +---------------------------------------+-------+
 | - preferences |   |            External Adapter Layer             |
-+---------------+   |  tmdb.ts (metadata + US watch providers)      |
-                    |  tvmaze.ts (TV episode air-date supplement)   |
++---------------+   |  tmdb.ts (metadata, episodes, US providers)   |
                     |  rss.ts (RSS/Atom parser w/ SSRF guards)      |
                     +-----------------------------------------------+
 ```
 
-### Upstream API Realities & Explicit Fallbacks
+### Upstream API Constraints & Fallbacks
 
 *   **TMDB `v3` Bearer Auth (`Authorization: Bearer <TMDB_READ_TOKEN>`):**
     *   Search: `GET /3/search/multi` (filtered to `tv` and `movie`).
-    *   TV details & external IDs: `GET /3/tv/{id}?append_to_response=external_ids,watch/providers`.
-    *   Season episodes: `GET /3/tv/{id}/season/{season_number}`. Always skip `season_number = 0` (Specials).
-    *   Movie details: `GET /3/movie/{id}?append_to_response=watch/providers`.
-    *   **Attribution:** Required TMDB and **JustWatch** attribution displayed in app footer and `README.md` (TMDB watch providers are powered by JustWatch).
-*   **TMDB Watch Providers Limitation (`results.US`):**
-    *   TMDB returns only `flatrate`, `free`, `ads`, `rent`, and `buy`. It has **no** `add_on_channel` flag and **no** `valid_from`/`valid_until` dates.
-    *   TMDB watch providers are primarily **series-level**; when season-level data is absent, fall back to series-level availability and flag `availability_scope = 'series_fallback'` vs. `'season'`.
-    *   Map `flatrate` → `subscription_base`, **except** provider IDs listed in a static `ADD_ON_PROVIDER_IDS` map (e.g., Prime Video Channels variants, Apple TV Channel variants) → `add_on_channel`. Map `free` and `ads` → `free_with_ads`. Map `rent` and `buy` → `rent_buy_excluded`. Users can also set a manual `provider_override` on a watchlist item if an upstream mapping is wrong.
-*   **TVmaze (Air-Date Supplement Only — No US Streaming Catalog):**
-    *   Cross-reference using TMDB `external_ids`: try `GET https://api.tvmaze.com/lookup/shows?imdb={imdb_id}`, then `?thetvdb={tvdb_id}`. If neither exists, skip TVmaze (do not fuzzy-match by title alone).
-    *   Fetch `GET https://api.tvmaze.com/shows/{tvmaze_id}/episodes` and use `airdate` (YYYY-MM-DD local broadcast date) as the canonical date for comparing weekly finales; fall back to UTC `airstamp` converted to `America/New_York` if `airdate` is null.
+    *   TV details & series-level providers: `GET /3/tv/{id}?append_to_response=watch/providers`.
+    *   Season episodes & season-level providers: `GET /3/tv/{id}/season/{season_number}?append_to_response=watch/providers`. Always skip `season_number = 0` (Specials).
+    *   Movie details & providers: `GET /3/movie/{id}?append_to_response=watch/providers`.
+    *   **Attribution:** Required TMDB and **JustWatch** attribution displayed in the app footer and `README.md` (TMDB watch providers are powered by JustWatch).
+*   **TMDB Watch Providers Limitations (`results.US`):**
+    *   TMDB returns only `flatrate`, `free`, `ads`, `rent`, and `buy`. It provides no `add_on_channel` flag and no `valid_from`/`valid_until` dates.
+    *   Prefer season-level `results.US` (`availability_scope = 'season'`) when non-empty; fall back to series-level `results.US` (`availability_scope = 'series_fallback'`) when season-level providers are absent. Movies use `availability_scope = 'movie'`.
+    *   **Single source of truth for add-on classification:** `providers.is_addon` in D1. When mapping TMDB `flatrate`, look up the provider in `providers` by `tmdb_provider_id`: if `is_addon = 1`, classify as `add_on_channel`, else `subscription_base`. For unseeded TMDB providers encountered at runtime, upsert into `providers` with deterministic ID `tmdb:${tmdb_provider_id}`, setting `is_addon = 1` if `provider_name` matches `/(Amazon|Apple TV|Roku) Channel$/i`, else `0`. Map `free` and `ads` → `free_with_ads`; map `rent` and `buy` → `rent_buy_excluded`. Users can set `watchlist_items.provider_override_id` to correct any upstream misclassification.
 
 ### Latest-Season Selection, Split Seasons & `date_confidence` Rules
 
-*   **"Latest season" selection:** Exclude `season_number = 0`. Pick the highest `season_number` that has at least one episode with an `air_date` or `premiere_date` on or before `today + 180 days` (otherwise the highest announced season). When a newer season is announced for a show already on the watchlist, keep the existing `watchlist_items` row intact and insert a new season row; surface an optional "Season N+1 announced" indicator.
-*   **Movies:** Stored in `titles` with `media_type = 'movie'`. In `availability`, `watchlist_items`, and `source_mentions`, `season_id` is nullable and `title_id` is always `NOT NULL`. Movies with a past US streaming availability date land in `Ready Now (Complete)`.
-*   **Split seasons (`season_parts`):** Each `seasons` row has 1 or more `season_parts` rows (e.g., `part_number = 1`, `part_number = 2`). A multi-part season is `complete` only when **every** known part is complete and no subsequent part is marked `pending`.
-*   **Deterministic `date_confidence` derivation:**
-    1.  If all episodes share the same `air_date` (or `<= 1` day span) and `air_date <= today` → `all_at_once_drop` (`status = 'complete'`).
-    2.  Else if `season_parts` has `>= 2` parts and an earlier part is complete while a later part has `finale_date IS NULL` or is in the future → `split_part_pending` (`status = 'airing'` or `'hiatus'`).
-    3.  Else if `episode_count > 0` and all `episode_count` episodes have valid `air_date` values (using max `air_date` as `finale_date`) → `confirmed` (`status = 'complete'` if `finale_date <= today`, else `'airing'` if `premiere_date <= today`, else `'upcoming'`).
-    4.  Else if at least 1 upcoming episode exists with a known cadence (e.g., weekly) and `episode_count` is known, extrapolate `finale_date` → `estimated` (`status = 'airing'` or `'upcoming'`).
-    5.  Else → `hiatus_tbd` (`finale_date = NULL`, `status = 'hiatus'` if premiered, else `'upcoming'`).
+All calendar comparisons use `today` formatted as `YYYY-MM-DD` in `America/New_York` (consistent US broadcast timezone, avoiding UTC next-day rollover during US evening premieres).
 
-### Refresh, Error Separation & Circuit Breaker
+*   **"Latest season" selection:** Exclude `season_number = 0`. Pick the highest `season_number` that has at least one episode with `air_date <= today + 180 days` (otherwise the highest announced season). When a newer season is announced for a show already on the watchlist, keep the existing `watchlist_items` row intact and insert the new `seasons` row.
+*   **Movies:** Stored in `titles` with `media_type = 'movie'`, `release_date`, `sync_status`, `last_checked_at`, `last_changed_at`, and `next_check_at`. In `availability`, `watchlist_items`, and `source_mentions`, `season_id` is nullable and `title_id` is always `NOT NULL`.
+*   **Split-season detection (from flat TMDB episode array, sorted by `episode_number`):**
+    *   A season is flagged as split when either: (a) at least one aired episode (`air_date <= today`) is followed by an episode with `air_date IS NULL` (label: `Part 1 ready / Part 2 TBD`), OR (b) two consecutive dated episodes have an inter-episode gap `>= 28` days and the earlier block has `max(air_date) <= today` while the later block has `max(air_date) > today` or undated episodes (label: `Part 1 ready / Part 2 ends YYYY-MM-DD` or `Part 1 ready / Part 2 TBD`).
+*   **Deterministic `date_confidence` derivation (mutually exclusive, evaluated in order):**
+    1.  If split-season condition holds → `date_confidence = 'split_part_pending'`, `part_summary = <label>`, `finale_date = latest dated episode or NULL`, `status = (any later episode has air_date > today) ? 'airing' : 'hiatus'`.
+    2.  Else if `episode_count >= 2`, all `episode_count` episodes have non-null `air_date`, `max(air_date) - min(air_date) <= 1` day, and `max(air_date) <= today` → `date_confidence = 'all_at_once_drop'`, `finale_date = max(air_date)`, `status = 'complete'`.
+    3.  Else if `episode_count >= 1` and all `episode_count` episodes have non-null `air_date` → `date_confidence = 'confirmed'`, `finale_date = max(air_date)`, `status = finale_date <= today ? 'complete' : (min(air_date) <= today ? 'airing' : 'upcoming')`.
+    4.  Else if `episode_count > dated_episodes.length` and `dated_episodes.length >= 1`: compute `cadence_days` as the median gap between consecutive dated episodes (default `7` days when `dated_episodes.length === 1`), extrapolate `finale_date = last_dated_air_date + cadence_days * (episode_count - dated_episodes.length)` → `date_confidence = 'estimated'`, `status = min(air_date) <= today ? 'airing' : 'upcoming'`.
+    5.  Else → `date_confidence = 'hiatus_tbd'`, `finale_date = NULL`, `status = (premiere_date && premiere_date <= today) ? 'hiatus' : 'upcoming'`.
 
-*   **Adapter Result Envelope:** `AvailabilityAdapter` returns `{ status: 'ok', providers } | { status: 'ok_empty' } | { status: 'transient_error' | 'rate_limited' | 'schema_error', error }`.
-*   **Debouncing Rule:** `miss_count` increments **only** on structurally valid `ok_empty` responses. Network failures, HTTP 429/5xx, or schema errors set `sync_status = 'stale'` without incrementing `miss_count`. An active availability row is marked removed (`sync_status = 'removed'`) after `MISS_REMOVAL_THRESHOLD = 3` consecutive `ok_empty` runs.
-*   **Batch Anomaly Circuit Breaker:** If `>= 50%` of seasons in a refresh batch (minimum 5 seasons checked) return `ok_empty`, abort removals for that batch and log a warning.
+### Refresh, Error Separation & Subrequest Budget
+
+*   **Adapter Result Envelope:** `AvailabilityAdapter` and `MetadataAdapter` return `{ status: 'ok', data } | { status: 'ok_empty' } | { status: 'transient_error' | 'rate_limited' | 'schema_error', error }`.
+*   **Availability Sync & Debouncing (`MISS_REMOVAL_THRESHOLD = 3`):**
+    *   On `status: 'ok'`: upsert returned providers with `sync_status = 'ok'` and `miss_count = 0`; for any previously active provider row for that `(title_id, season_id)` **omitted** from the returned list, increment `miss_count` and mark `sync_status = 'removed'` once `miss_count >= 3` (ensuring service switches from Service A to Service B clear Service A cleanly).
+    *   On `status: 'ok_empty'`: increment `miss_count` on all active rows for that `(title_id, season_id)`, marking `sync_status = 'removed'` once `miss_count >= 3`.
+    *   On `transient_error`, `rate_limited`, or `schema_error`: mark `sync_status = 'stale'` without incrementing `miss_count`.
 *   **Volatility-Based Scheduling (`next_check_at`):**
-    *   `airing` or `finale_date` within 14 days: re-check every **24 hours**.
-    *   `hiatus_tbd` / `split_part_pending` / `upcoming`: re-check every **72 hours**.
-    *   `complete` (already ready): re-check every **7 days** (for service changes).
+    *   Series `airing` or `finale_date` within 14 days: re-check every **24 hours**.
+    *   Series `hiatus_tbd` / `split_part_pending` / `upcoming`: re-check every **72 hours**.
+    *   Series `complete` or saved movies: re-check every **7 days** (for service changes).
     *   Failing RSS feeds: exponential backoff (6h → 24h → 72h).
-*   **Workers Free-Tier Budget:** Default `refreshSeasonsBatch(limit = 8)` and `pollSourcesBatch(limit = 3)` with max 2 TMDB/TVmaze calls per season (`<= 25` subrequests per Cron invocation, well under Cloudflare Free tier's 50-subrequest limit). Cron schedule: `0 */6 * * *` (4 runs/day = up to 32 season refreshes and 12 feed polls/day). Target capacity: ~150 watchlist items and ~15 RSS feeds at \$0/month within Cloudflare Workers Free + D1 Free + TMDB/TVmaze free tiers.
+*   **Hard Subrequest Budget (`MAX_SUBREQUESTS_PER_RUN = 25`):**
+    *   A shared per-invocation `SubrequestBudget(25)` counter wraps every outbound `fetch()` inside `scheduled()` and `POST /api/admin/refresh`, stopping cleanly before reaching Cloudflare Free tier's 50-subrequest limit.
+    *   `refreshMediaBatch(limit = 6)` refreshes up to 6 due seasons/movies (`<= 2` TMDB calls per series, `1` per movie → `<= 12` subrequests).
+    *   `pollSourcesBatch(limit = 3, maxItemsPerFeed = 10, maxTmdbLookups = 5)` fetches up to 3 due feeds (`<= 3` subrequests) and spends at most `5` live TMDB search+hydrate call pairs (`<= 10` subrequests total across the batch).
+    *   Worst-case total: `12 + 3 + 10 = 25` subrequests per Cron invocation (`0 */6 * * *`, 4 runs/day = up to 24 media refreshes and 12 feed polls/day). Target capacity: ~150 watchlist items and ~15 RSS feeds at `$0/month` on Cloudflare Workers Free + D1 Free + TMDB free tier.
 
 ### Grouping, Visibility & Sorting Rules
 
-*   **Group by US Streaming Service:** Groups by `providers.canonical_name` (seeded with known brands and aliases; rebrands resolved at read time via `providers.canonical_brand_id`).
-    *   `subscription_base` and `free_with_ads` are included by default.
-    *   `add_on_channel` is excluded by default unless `includeAddons=true` (when shown, badged as e.g. `Prime Video + Starz`).
-    *   `rent_buy_excluded` is excluded unless `includeRentBuy=true` (optional query param, default `false`).
-*   **Group by Season End Date (Rolling Horizons, UTC date compared to today):**
-    1.  `Ready Now (Complete)` — `status = 'complete'` (or movie already streaming).
-    2.  `Finishes Within 30 Days` — `today < finale_date <= today + 30 days`.
-    3.  `Finishes in 31–90 Days` — `today + 30 days < finale_date <= today + 90 days`.
-    4.  `Later (90+ Days)` — `finale_date > today + 90 days`.
-    5.  `Hiatus / Split / TBD` — `finale_date IS NULL` or `date_confidence IN ('hiatus_tbd', 'split_part_pending')`.
-*   **Sort Keys (within or across groups):** `score` (`DESC`), `end_date` (`ASC`, `NULL` last), `service` (`ASC`).
+*   **Group by US Streaming Service (`groupByService`):**
+    *   If `watchlist_items.provider_override_id` is set, use that single provider exclusively and bypass `includeAddons` / `includeRentBuy` filters.
+    *   Otherwise filter `availability` to `region = 'US'`, `sync_status != 'removed'`, and allowed `monetization_type`: `subscription_base` and `free_with_ads` by default; include `add_on_channel` when `includeAddons=true` (rendered with add-on badge); include `rent_buy_excluded` when `includeRentBuy=true` (default `false`).
+    *   Titles streaming on multiple qualifying services appear in **each** matching service group.
+    *   Titles with zero qualifying US providers appear under **`Unavailable / Not Streaming`** (never silently omitted).
+*   **Group by Season Completion Date (`groupByEndDate`, mutually exclusive ordered rules using `America/New_York` `today`):**
+    1.  Movies (`media_type = 'movie'`): if at least one qualifying US provider exists → `Ready Now (Complete)`; else → `Hiatus / Split / TBD`.
+    2.  Series with `date_confidence IN ('hiatus_tbd', 'split_part_pending')` or `finale_date IS NULL` → `Hiatus / Split / TBD`.
+    3.  Series with `status = 'complete'` or `finale_date <= today` → `Ready Now (Complete)`.
+    4.  Series with `finale_date <= today + 30 days` → `Finishes Within 30 Days`.
+    5.  Series with `finale_date <= today + 90 days` → `Finishes in 31–90 Days`.
+    6.  Series with `finale_date > today + 90 days` → `Later (90+ Days)`.
+*   **Sort Keys (within or across groups):**
+    *   `score`: `DESC` (tie-breaker: `title.name ASC`).
+    *   `end_date`: `finale_date ASC` (`NULL` last, tie-breaker: `score DESC`).
+    *   `service`: alphabetically first qualifying `canonical_name ASC` (`Unavailable / Not Streaming` last).
 
 ### Deterministic Scoring Formula (`src/scoring/engine.ts`, `model_version = 'v1-det'`)
 
-Every title receives a clamped integer score in `[0, 100]`:
+Every title receives a clamped integer score in `[0, 100]` computed on read from D1 rows (zero external calls):
 
-*   **Base neutral score:** `50`
-*   **Genre overlap with seed titles / positively rated watchlist items (max `+25`):** `round(25 * (matched_genres / max(1, title_genres_count)))`
-*   **Dismissed genre penalty (max `-20`):** `-5` per genre present in `>= 2` dismissed items/genres with `preference = 'avoid'` (capped at `-20`).
-*   **TMDB baseline rating (max `+15`, min `-10`):** Applied only when `vote_count >= 50`: `round(((vote_average - 6.0) / 3.0) * 15)`, clamped to `[-10, +15]`. (`0` if `vote_count < 50` or missing.)
-*   **Configured source `trust_weight` bonus (max `+20`):** Highest `trust_weight` among approving/citing `sources` rows (scale `0..20`, default `10`).
-*   **`reasons[]`:** Array of `{ factor: string, delta: number, detail: string }` rendered verbatim in the UI so the user sees exact score provenance.
+*   **Base neutral score:** `50`.
+*   **Positive genre overlap (max `+25`):** Build `positiveGenres` as the union of canonical TMDB genre names from `taste_preferences(pref_type = 'genre_like')`, genres of `titles` referenced by `taste_preferences(pref_type = 'seed_title')`, and genres of `watchlist_items` with `user_rating >= 4`. Add `round(25 * (matched_genres / max(1, title_genres.length)))`.
+*   **Negative genre penalty (max `-20`):** Subtract `5` for each title genre matching an explicit `taste_preferences(pref_type = 'genre_avoid')` row, plus `5` for each title genre appearing in `>= 2` dismissed items (`watchlist_items.state = 'dismissed'` or `source_mentions.review_status = 'dismissed'`). Clamp total penalty to `[-20, 0]`.
+*   **TMDB baseline rating (`-10` to `+15`):** Applied only when `vote_count >= 50`: `clamp(round(((vote_average - 6.0) / 3.0) * 15), -10, 15)`. (`0` if `vote_count < 50` or null.)
+*   **Configured source `trust_weight` bonus (`0` to `+20`):** Maximum `sources.trust_weight` across enabled sources (`enabled = 1`) that have a `source_mentions` row for that title with `review_status IN ('pending', 'approved')`.
+*   **`reasons[]`:** Array of `{ factor: string, delta: number, detail: string }` rendered in the UI so the user sees how each factor affected the score.
 
 ### RSS / Atom Extraction & Security Guards (`src/adapters/rss.ts`)
 
-*   **SSRF protection:** `POST /api/sources` validates `feed_url` is `https:` only, resolves host checks rejecting `localhost`, `.local`, private IPv4/IPv6 ranges (`10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fc00::/7`), disables auto-following redirects to blocked schemes/hosts, enforces `5s` timeout, and enforces `1 MB` max response body.
-*   **Parsing:** Uses `fast-xml-parser` with entity expansion disabled (no XXE). Reads RSS (`<item>`, `<guid>`, `<link>`, `<title>`, `<description>`, `<content:encoded>`, `<itunes:summary>`, `<pubDate>`) and Atom (`<entry>`, `<id>`, `<link href>`, `<title>`, `<summary>`, `<content>`, `<updated>`). Supports conditional requests via `If-None-Match` (`ETag`) / `304 Not Modified`.
-*   **Sanitization:** Strips all HTML tags from extracted text, truncates `short_attribution` to `240` characters, and accepts only `http:` / `https:` for `item_url`.
-*   **Candidate title matching (deterministic V1):** Extracts quoted phrases (single/double/smart quotes) and capitalized multi-word spans from the feed item title + snippet; matches against (1) normalized existing `titles.name` in D1 first, then (2) at most `3` live TMDB search calls per feed item if unmatched, accepting only exact normalized name matches (or `>= 0.90` trigram similarity when release year matches). Unmatched/ambiguous mentions are skipped cleanly (no inbox spam). Deduplicates on `UNIQUE(source_id, item_guid)`.
+*   **Workers-compatible SSRF protection:** `validateFeedUrl` runs on `POST /api/sources` and on every fetch/redirect hop:
+    *   Allows `https:` only on default port `443`.
+    *   Rejects `localhost`, `.local`, `.internal`, and IPv4/IPv6 literals (including `0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fe80::/10`, `fc00::/7`, and IPv4-mapped `::ffff:0:0/96`). Because Cloudflare Workers does not expose `node:dns`, DNS-resolved private IP egress relies on Cloudflare Workers' built-in egress isolation.
+    *   Uses `fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) })`, re-validating `Location` headers across at most `3` redirect hops.
+    *   Enforces the `1 MB` (`1_048_576` bytes) cap by stream-reading `response.body.getReader()` and aborting as soon as cumulative bytes exceed the cap.
+*   **Safe XML parsing:** Reject raw payloads containing `<!DOCTYPE` or `<!ENTITY` (case-insensitive) prior to parsing; then parse with `fast-xml-parser` (`processEntities: true` so standard entities like `&amp;`, `&quot;`, and `&#39;` decode properly). Supports RSS (`<item>`, `<guid>`, `<link>`, `<title>`, `<description>`, `<content:encoded>`, `<itunes:summary>`, `<pubDate>`) and Atom (`<entry>`, `<id>`, `<link href>`, `<title>`, `<summary>`, `<content>`, `<updated>`), plus `If-None-Match` (`ETag`) / `304 Not Modified`.
+*   **Sanitization:** Strips all HTML tags, truncates `short_attribution` to `240` characters, and accepts only `http:` / `https:` for `item_url`.
+*   **Candidate title matching (deterministic V1):** Extracts quoted phrases (single/double/smart quotes) from item title + snippet; normalizes case/punctuation and checks existing `titles.name` in D1 first. If unmatched and `SubrequestBudget` + `maxTmdbLookups` permit, queries TMDB `/3/search/multi` and accepts exact normalized title matches (hydrating details + US availability + episodes immediately so `InboxView` renders complete metadata). Unmatched or ambiguous mentions are skipped without creating inbox entries. Mentions deduplicate on `UNIQUE (source_id, item_guid, title_id)`.
 
 ### Logical & Physical Schema (`migrations/0001_initial_schema.sql`, D1/SQLite)
+
+Scores are computed on read from current database rows rather than persisted in a snapshot table.
 
 ```sql
 CREATE TABLE titles (
   id TEXT PRIMARY KEY,
   media_type TEXT NOT NULL CHECK (media_type IN ('series', 'movie')),
   tmdb_id INTEGER NOT NULL,
-  imdb_id TEXT,
-  tvdb_id INTEGER,
-  tvmaze_id INTEGER,
   name TEXT NOT NULL,
   release_year INTEGER,
+  release_date TEXT,
   overview_short TEXT,
   genres_json TEXT NOT NULL DEFAULT '[]',
   vote_average REAL,
   vote_count INTEGER,
+  sync_status TEXT NOT NULL DEFAULT 'ok' CHECK (sync_status IN ('ok', 'stale', 'removed')),
+  last_checked_at TEXT,
+  last_changed_at TEXT,
+  next_check_at TEXT,
   created_at TEXT NOT NULL,
   UNIQUE (media_type, tmdb_id)
 );
@@ -223,6 +243,7 @@ CREATE TABLE seasons (
   date_confidence TEXT NOT NULL CHECK (date_confidence IN (
     'confirmed', 'estimated', 'all_at_once_drop', 'hiatus_tbd', 'split_part_pending'
   )),
+  part_summary TEXT,
   status TEXT NOT NULL CHECK (status IN ('upcoming', 'airing', 'complete', 'hiatus')),
   sync_status TEXT NOT NULL DEFAULT 'ok' CHECK (sync_status IN ('ok', 'stale', 'removed')),
   last_checked_at TEXT NOT NULL,
@@ -231,21 +252,10 @@ CREATE TABLE seasons (
   UNIQUE (title_id, season_number)
 );
 
-CREATE TABLE season_parts (
-  id TEXT PRIMARY KEY,
-  season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
-  part_number INTEGER NOT NULL CHECK (part_number >= 1),
-  premiere_date TEXT,
-  finale_date TEXT,
-  status TEXT NOT NULL CHECK (status IN ('upcoming', 'airing', 'complete', 'hiatus')),
-  UNIQUE (season_id, part_number)
-);
-
 CREATE TABLE providers (
   id TEXT PRIMARY KEY,
   tmdb_provider_id INTEGER UNIQUE,
   canonical_name TEXT NOT NULL,
-  canonical_brand_id TEXT,
   is_addon INTEGER NOT NULL DEFAULT 0 CHECK (is_addon IN (0, 1))
 );
 
@@ -261,9 +271,11 @@ CREATE TABLE availability (
   availability_scope TEXT NOT NULL CHECK (availability_scope IN ('season', 'series_fallback', 'movie')),
   sync_status TEXT NOT NULL DEFAULT 'ok' CHECK (sync_status IN ('ok', 'stale', 'removed')),
   miss_count INTEGER NOT NULL DEFAULT 0,
-  last_verified_at TEXT NOT NULL,
-  UNIQUE (title_id, COALESCE(season_id, ''), provider_id, region, monetization_type)
+  last_verified_at TEXT NOT NULL
 );
+
+CREATE UNIQUE INDEX idx_availability_unique
+  ON availability (title_id, COALESCE(season_id, ''), provider_id, region, monetization_type);
 
 CREATE TABLE sources (
   id TEXT PRIMARY KEY,
@@ -313,6 +325,7 @@ CREATE TABLE taste_preferences (
   UNIQUE (pref_type, value)
 );
 
+CREATE INDEX idx_titles_movie_next_check ON titles (media_type, next_check_at);
 CREATE INDEX idx_availability_region_provider ON availability (region, provider_id, sync_status);
 CREATE INDEX idx_seasons_next_check ON seasons (next_check_at);
 CREATE INDEX idx_seasons_finale_date ON seasons (finale_date, date_confidence);
@@ -320,24 +333,33 @@ CREATE INDEX idx_mentions_status_pub ON source_mentions (review_status, publishe
 CREATE INDEX idx_sources_next_check ON sources (enabled, next_check_at);
 ```
 
-*(Note: Scores are computed deterministically on read from current DB rows so no stale `score_snapshots` or append-only `taste_signals` table is needed in V1. Note also that SQLite `UNIQUE` expressions using `COALESCE` require index syntax `CREATE UNIQUE INDEX idx_availability_unique ON availability (title_id, COALESCE(season_id, ''), provider_id, region, monetization_type);` in D1 migrations.)*
+Seeded `providers` rows in `0001_initial_schema.sql`:
+*   Base SVOD (`is_addon = 0`): `netflix` (`8`), `prime_video` (`9`), `hulu` (`15`), `disney_plus` (`337`), `apple_tv_plus` (`350`), `peacock` (`386`), `paramount_plus` (`531`), `max` (`1899`).
+*   Free/FAST (`is_addon = 0`): `tubi` (`73`), `kanopy` (`191`), `pluto_tv` (`300`).
+*   Common Add-on Channels (`is_addon = 1`): `amc_plus_amazon` (`528`), `paramount_plus_amazon` (`582`), `mgm_plus_amazon` (`583`), `starz_amazon` (`1794`), `max_amazon` (`1825`), `apple_tv_plus_amazon` (`2243`).
 
-### API Surface (All Require Auth Except `/health`)
+### API Surface
 
-*   `GET /health` — returns `{ ok: true }`.
-*   `GET /api/watchlist?groupBy=service|end_date&sort=score|end_date|service&includeAddons=false&includeRentBuy=false` — returns grouped watchlist items with computed `score`, `reasons[]`, `availability`, and season/part metadata. Pure DB read (zero external calls).
-*   `GET /api/titles/search?q=<query>` — searches TMDB (`400` if `q.length < 2`).
-*   `POST /api/watchlist` — body `{ tmdb_id, media_type, notes? }`; fetches TMDB + TVmaze details (`502` on upstream failure, `409` if already saved), inserts/updates rows, returns `201`.
-*   `PATCH /api/watchlist/:id` — updates `{ state?, user_rating?, notes?, provider_override_id? }`; `404` if missing.
+All endpoints except `GET /health` require Cloudflare Access auth (`401` on missing/invalid JWT). All error responses use `{ error: string, code: 'UNAUTHORIZED' | 'VALIDATION_ERROR' | 'NOT_FOUND' | 'CONFLICT' | 'UPSTREAM_ERROR' | 'INTERNAL_ERROR' }`. All mutating requests (`POST`, `PATCH`, `DELETE`) enforce `Content-Type: application/json` (when a body is expected) and same-origin `Origin` header validation.
+
+*   `GET /health` — returns `200 { ok: true }`.
+*   `GET /api/providers` — returns `200 { providers: Provider[] }` for `WatchlistView` override dropdowns.
+*   `GET /api/watchlist?groupBy=service|end_date&sort=score|end_date|service&includeAddons=false&includeRentBuy=false&includeInactive=false` — defaults to `state IN ('queued', 'watching')` unless `includeInactive=true`. Returns `200 { groups: WatchlistGroup[] }` with computed `score`, `reasons[]`, `availability`, and season/movie metadata. Reads only from D1 with no external network calls.
+*   `GET /api/titles/search?q=<query>` — searches TMDB (`400` if `q.trim().length < 2`). Returns `200 { results: SearchResult[] }`.
+*   `GET /api/titles/:mediaType/:tmdbId/preview` — read-only TMDB fetch resolving US streaming providers and latest season completion date (`date_confidence`, `part_summary`) for `QuickAddModal` preview without writing to D1. Returns `200 { preview: TitlePreview }` (`400` invalid mediaType/id, `502` upstream error).
+*   `POST /api/watchlist` — body `{ tmdb_id, media_type, notes? }`; fetches TMDB details (`502` on upstream failure), upserts title/season/availability, and creates `watchlist_items` (`state = 'queued'`, `201`). If a row already exists for `title_id` with `state = 'dismissed'`, transitions it back to `state = 'queued'` (`200`); if already active, returns `409`.
+*   `PATCH /api/watchlist/:id` — updates `{ state?, user_rating?, notes?, provider_override_id? }`; `404` if missing, `200 { item }`.
 *   `DELETE /api/watchlist/:id` — deletes item (`204`).
-*   `GET /api/inbox?status=pending` — lists `source_mentions` joined with title/season/availability and score.
-*   `POST /api/inbox/:id/decision` — body `{ decision: 'approved' | 'dismissed' }`. If `approved` and title not on watchlist, creates `watchlist_items` row (`state='queued'`).
-*   `GET /api/sources` — lists configured RSS/Atom sources.
-*   `POST /api/sources` — body `{ name, feed_url, source_type, trust_weight? }`; validates SSRF rules (`400` on invalid URL).
-*   `PATCH /api/sources/:id` — updates `{ name?, trust_weight?, enabled? }`.
+*   `GET /api/inbox?status=pending` — lists `source_mentions` joined with title, season, availability, and deterministic score (`200 { items: InboxItem[] }`).
+*   `POST /api/inbox/:id/decision` — body `{ decision: 'approved' | 'dismissed' }`. Updates `source_mentions.review_status`. On `approved`, inserts `watchlist_items(state = 'queued')` if absent or transitions an existing `dismissed` row back to `queued` (idempotent `200` if already active). On `dismissed`, leaves any existing `watchlist_items` untouched.
+*   `GET /api/sources` — returns `200 { sources: Source[] }`.
+*   `POST /api/sources` — body `{ name, feed_url, source_type, trust_weight? }`; validates SSRF rules (`400` on invalid URL, `409` on duplicate URL, `201 { source }`).
+*   `PATCH /api/sources/:id` — updates `{ name?, trust_weight?, enabled? }` (`200 { source }`).
 *   `DELETE /api/sources/:id` — deletes source and cascades mentions (`204`).
-*   `GET /api/preferences` / `POST /api/preferences` / `DELETE /api/preferences/:id` — manage `seed_title`, `genre_like`, and `genre_avoid`.
-*   `POST /api/admin/refresh` — authenticated via `X-Cron-Secret` header (matching `CRON_SECRET`) OR authenticated user session; runs bounded `pollSourcesBatch(3)` + `refreshSeasonsBatch(8)`.
+*   `GET /api/preferences` — returns `200 { seedTitles, genreLikes, genreAvoids, canonicalGenres }`.
+*   `POST /api/preferences` — for `genre_like` / `genre_avoid`, validates `value` against `TMDB_GENRES`; for `seed_title`, accepts `{ pref_type: 'seed_title', tmdb_id, media_type }`, fetches/upserts the title into `titles` (populating `genres_json`), and stores `titles.id` in `taste_preferences.value` (`201`).
+*   `DELETE /api/preferences/:id` — removes preference (`204`).
+*   `POST /api/admin/refresh` — authenticated via Cloudflare Access; runs `pollSourcesBatch(3)` + `refreshMediaBatch(6)` under `SubrequestBudget(25)` and returns `200 { feedsPolled, mentionsCreated, mediaRefreshed, subrequestsUsed }`.
 
 ## Alternatives Considered
 
@@ -345,12 +367,12 @@ CREATE INDEX idx_sources_next_check ON sources (enabled, next_check_at);
 
 *   **Pros:** Directly targets monthly dollar savings by clustering shows into a 1–2 service monthly rotation plan.
 *   **Cons:** Turns leisure viewing into recurring administrative work (taste quiz, hour-budget estimation, ongoing watch logging, staggered subscribe/cancel cycles); ignores bundles, grandfathered plans, and weekly episode drops; hard to justify a recurring app fee when the goal is reducing subscription spend.
-*   **Reason for Rejection:** Rejected by author after design review: it replaced passive overpayment with ongoing planning/logging chores and brittle hour-capacity math. CurtainCall instead gives the user accurate service and finale-date grouping so the user decides when to subscribe or cancel.
+*   **Reason for Rejection:** Rejected by author after design review: it replaced passive overpayment with ongoing planning/logging chores and brittle hour-capacity math. CurtainCall instead gives the user accurate service and completion-date grouping so the user decides when to subscribe or cancel.
 
-### Alternative B: Generic Service-Grouped Watchlist (No Finale Dates or Source Attribution)
+### Alternative B: Generic Service-Grouped Watchlist (No Completion Dates or Source Attribution)
 
 *   **Pros:** Smaller schema and simpler UI; avoids episode schedule tracking and RSS feed parsing.
-*   **Cons:** Duplicates JustWatch and Reelgood without addressing the user's actual manual tracking chore (latest-season full-availability dates and podcast/review sources).
+*   **Cons:** Duplicates JustWatch and Reelgood without addressing the user's actual manual tracking workflow (season completion dates and podcast/review sources).
 *   **Reason for Rejection:** Rejected by author: lacked the concrete workflow of tracking season completion dates and curated podcast/review attribution.
 
 ### Alternative C: Direct Billing and Automated Cancellation Management
@@ -369,7 +391,7 @@ CREATE INDEX idx_sources_next_check ON sources (enabled, next_check_at);
 
 *   **Pros:** Lowest build complexity and zero false-positive title extraction from feeds.
 *   **Cons:** Leaves discovery dependent on the user remembering to search and add every show they hear about.
-*   **Reason for Rejection:** Rejected by author in favor of Hybrid V1 (manual quick-add plus curated RSS/Atom polling into a review inbox that protects the main watchlist from bad matches).
+*   **Reason for Rejection:** Rejected by author in favor of Hybrid V1 (manual quick-add plus curated RSS/Atom polling into a review inbox that protects the main watchlist from false-positive matches).
 
 ### Alternative F: Automated Full Transcript / Article Scraping & Copying
 
@@ -379,170 +401,170 @@ CREATE INDEX idx_sources_next_check ON sources (enabled, next_check_at);
 
 ### Alternative G: Optional LLM / Decision-Model Adapter in V1
 
-*   **Pros:** Could help disambiguate tricky RSS title mentions and generate natural-language rationales.
+*   **Pros:** Could help disambiguate ambiguous RSS title mentions and generate natural-language rationales.
 *   **Cons:** Adds another API secret, token/timeout caps, caching table, prompt-injection surface on untrusted RSS text, and fallback tests for a single-user tool that already has a human-reviewed inbox.
-*   **Reason for Rejection:** Rejected by author for V1 (deferred until real RSS feeds prove deterministic matching insufficient).
+*   **Reason for Rejection:** Rejected by author for V1 (deferred until configured RSS feeds prove deterministic matching insufficient).
 
 ### Alternative H: Existing Tools (JustWatch, Reelgood, Letterboxd, Trakt)
 
 *   **Pros:** Already maintained with large catalogs and zero build effort.
-*   **Cons:** Optimized for social networking, watched-history logging, or "where does this stream today" rather than personal discovery paired with latest-season full-availability dates and podcast/review attribution.
+*   **Cons:** Optimized for social networking, watched-history logging, or "where does this stream today" rather than personal discovery paired with season completion dates and podcast/review attribution.
 *   **Reason for Rejection:** Rejected by author: does not match the target workflow.
 
 ### Alternative I: Manual Spreadsheet / List (Current Baseline)
 
 *   **Pros:** Zero engineering cost and total flexibility.
-*   **Cons:** Tedious to keep accurate as seasons announce air dates, split into parts, go on hiatus, or move between streaming services.
+*   **Cons:** Requires recurring manual updates to stay accurate as seasons announce air dates, split into parts, go on hiatus, or move between streaming services.
 *   **Reason for Rejection:** Rejected by author: baseline pain point CurtainCall exists to replace.
 
---------------------------------------------------------------------------------
+### Alternative J: TVmaze as a Second Air-Date Provider in V1
 
-## Risks & Limits / Risks & Mitigations
+*   **Pros:** Can occasionally publish broadcast TV air dates slightly ahead of TMDB.
+*   **Cons:** Doubles per-season subrequests, adds external-ID columns (`imdb_id`, `tvdb_id`, `tvmaze_id`), and requires TMDB-vs-TVmaze episode reconciliation when TMDB's season endpoint already returns episode `air_date` values.
+*   **Reason for Rejection:** Rejected by author for V1: deferred behind `MetadataAdapter` until real usage shows TMDB air-date gaps.
 
-*   **TMDB `watch/providers` lacks add-on flags and season-level precision:** Mitigated via static `ADD_ON_PROVIDER_IDS` map, `availability_scope = 'series_fallback'` badge, and per-item `provider_override_id` for manual correction.
-*   **API terms / ToS change (TMDB / JustWatch non-commercial limits):** Mitigated by keeping all calls behind `src/adapters/tmdb.ts` and `src/adapters/tvmaze.ts` so commercially licensed feeds can be substituted if the project ever goes commercial. Required TMDB + JustWatch attribution is rendered in the UI and `README.md`.
-*   **Season finale dates shift mid-season or stay unannounced:** Mitigated with explicit `date_confidence` labels, `last_checked_at` / `last_changed_at` timestamps, and `season_parts` for split seasons.
-*   **Upstream outages erasing active availability:** Mitigated by separating error outcomes from `ok_empty`, `MISS_REMOVAL_THRESHOLD = 3`, and the 50% batch anomaly circuit breaker.
-*   **SSRF / XSS / XXE via user-supplied RSS URLs:** Mitigated by HTTPS-only URL validation, private-IP blocking, `fast-xml-parser` with entity expansion disabled, `5s` timeout, `1 MB` body limit, HTML stripping, and `http:`/`https:` link validation.
-*   **Cloudflare Free-tier subrequest (50/invocation) and CPU limits:** Mitigated via bounded batch sizes (`refreshSeasonsBatch(8)`, `pollSourcesBatch(3)`), `next_check_at` volatility scheduling, and `ETag`/`304` support.
-*   **Scale limits:** Designed for ~150 watchlist titles and ~15 RSS feeds for a single user (`$0/month` target on Cloudflare Free + D1 Free + TMDB/TVmaze free tiers). Larger multi-user deployments would require paid API licensing, per-user tenant isolation, and background queues.
+## Risks, Limits, and Mitigations
 
---------------------------------------------------------------------------------
+*   **TMDB `watch/providers` lacks add-on flags and sometimes lacks season-level providers:** Mitigated via `providers.is_addon` in D1 (single source of truth), `availability_scope = 'series_fallback'` badge, and per-item `provider_override_id`.
+*   **API terms / ToS change (TMDB / JustWatch non-commercial limits):** Mitigated by isolating calls in `src/adapters/tmdb.ts` so commercially licensed feeds can replace it if commercial licensing is later required. Required TMDB + JustWatch attribution is rendered in the UI and `README.md`.
+*   **Season completion dates shift mid-season or stay unannounced:** Mitigated with explicit `date_confidence` labels, `part_summary`, and `last_checked_at` / `last_changed_at` timestamps.
+*   **Upstream outages erasing active availability:** Mitigated by separating error outcomes (`transient_error`, `rate_limited`, `schema_error`) from valid `ok`/`ok_empty` responses and requiring `MISS_REMOVAL_THRESHOLD = 3` consecutive misses before setting `sync_status = 'removed'`.
+*   **SSRF / XSS / XXE via user-supplied RSS URLs:** Mitigated by HTTPS/port-443 validation, IP-literal/localhost blocking, `redirect: 'manual'` (max 3 validated hops), `5s` timeout, streaming `1 MB` body cap, `<!DOCTYPE`/`<!ENTITY` rejection prior to parsing, HTML stripping, and `http:`/`https:` link validation.
+*   **Cloudflare Free-tier subrequest (50/invocation) and CPU limits:** Mitigated via hard `SubrequestBudget(25)` wrapper, bounded batch sizes (`refreshMediaBatch(6)`, `pollSourcesBatch(3, maxItems=10, maxTmdbLookups=5)`), `next_check_at` volatility scheduling, and `ETag`/`304`.
+*   **Scale limits:** Designed for ~150 watchlist items and ~15 RSS feeds for a single user (`$0/month` target on Cloudflare Free + D1 Free + TMDB free tier). Multi-user deployments would require commercial API licensing, tenant isolation, and background queues.
 
 ## Non-Functional Requirements
 
-*   **Security & Privacy:** Private single-user deployment behind Cloudflare Access (`Cf-Access-Jwt-Assertion` verified against team domain/AUD). Server-side secrets (`TMDB_READ_TOKEN`, `CRON_SECRET`, `CF_ACCESS_AUD`, `CF_ACCESS_TEAM_DOMAIN`) never reach the browser. `POST /api/admin/refresh` accepts either Cloudflare Access auth or `X-Cron-Secret`.
-*   **Performance & Cost:** `GET /api/watchlist` reads strictly from D1 with zero external network calls. Scheduled refreshes stay within `<= 25` subrequests per invocation.
+*   **Security & Privacy:** Private single-user deployment behind Cloudflare Access (`Cf-Access-Jwt-Assertion` verified via `jose` against Access JWKS). Fails closed if `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is missing. `ALLOW_LOCAL_DEV_AUTH=true` applies only on `localhost` / `127.0.0.1`. Server-side secrets (`TMDB_READ_TOKEN`, `CF_ACCESS_AUD`, `CF_ACCESS_TEAM_DOMAIN`) never reach the browser.
+*   **Performance & Cost:** `GET /api/watchlist` reads only from D1 with no external network calls. Scheduled refreshes enforce a hard budget of `<= 25` subrequests per invocation (including RSS fetches, season/movie refreshes, and live TMDB lookups).
 *   **Data Integrity & Rollback:** Additive SQL migrations in `migrations/`. Upstream errors never delete user watchlist rows, notes, or ratings.
-
---------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-All V1 work targets **Cloudflare Workers + D1 + Cron Triggers + Static Assets**, **Hono**, **React + Vite (TypeScript)**, **`fast-xml-parser`**, and **Vitest**. Execute in four ordered phases; each phase must pass its checkpoint before starting the next.
+All V1 work targets **Cloudflare Workers + D1 + Cron Triggers + Static Assets**, **Hono**, **React + Vite (TypeScript)**, **`fast-xml-parser`**, **`jose`**, and **Vitest + `@cloudflare/vitest-pool-workers`**. Execute in four ordered phases; each phase must pass its checkpoint before starting the next.
 
 ### Phase 1: Project Scaffold, Schema & Repository
 
-#### 1. `package.json`, `tsconfig.json`, `vite.config.ts`, `wrangler.toml`, `eslint.config.js` (Create)
+#### 1. `package.json`, `tsconfig.json`, `tsconfig.worker.json`, `tsconfig.ui.json`, `vite.config.ts`, `wrangler.toml`, `eslint.config.js`, `vitest.config.ts` (Create)
 
 *   **Type / Scope:** Configuration & tooling.
-*   **Proposed Changes:** Pin dependencies (`hono`, `fast-xml-parser`, `react`, `react-dom`, `@cloudflare/workers-types`, `vite`, `@vitejs/plugin-react`, `vitest`, `wrangler`, `eslint`, `typescript`). Define scripts: `dev`, `build`, `test`, `lint`, `db:migrate:local`, `db:migrate:remote`. Configure `wrangler.toml` with `main = "src/index.ts"`, `compatibility_date = "2026-01-01"`, D1 binding `DB` (`database_name = "curtaincall"`, `migrations_dir = "migrations"`), `[assets]` serving `dist/`, and Cron Trigger `0 */6 * * *`.
+*   **Proposed Changes:**
+    *   `package.json`: Pin runtime deps (`hono`, `fast-xml-parser`, `jose`, `react`, `react-dom`) and dev deps (`@cloudflare/workers-types`, `@cloudflare/vitest-pool-workers`, `vitest`, `wrangler`, `vite`, `@vitejs/plugin-react`, `typescript`, `@types/react`, `@types/react-dom`, `eslint`, `@eslint/js`, `typescript-eslint`). Define scripts: `dev:worker`, `dev:ui`, `typecheck:worker`, `typecheck:ui`, `typecheck`, `build:ui`, `build:worker`, `build` (`npm run typecheck && npm run build:ui && npm run build:worker`), `test`, `lint`, `db:migrate:local` (`wrangler d1 migrations apply curtaincall --local`), `db:migrate:remote` (`wrangler d1 migrations apply curtaincall --remote`).
+    *   Split TS configs (`tsconfig.worker.json` with `@cloudflare/workers-types` over `src/` excluding `src/ui/`; `tsconfig.ui.json` with `DOM` + `jsx: react-jsx` over `src/ui/`; root `tsconfig.json` referencing both) to prevent Workers/DOM global type collisions.
+    *   `wrangler.toml`: `main = "src/index.ts"`, `compatibility_date = "2026-01-01"`, `[[d1_databases]]` (`binding = "DB"`, `database_name = "curtaincall"`, `database_id = "00000000-0000-0000-0000-000000000000"`, `migrations_dir = "migrations"`), `[assets]` (`directory = "dist"`, `binding = "ASSETS"`, `not_found_handling = "single-page-application"`, `run_worker_first = ["/api/*", "/health"]`), `[triggers]` `crons = ["0 */6 * * *"]`.
+    *   `vite.config.ts`: React plugin + `server.proxy` forwarding `/api` and `/health` to `http://127.0.0.1:8787`.
+    *   `vitest.config.ts`: Configure `@cloudflare/vitest-pool-workers` bound to `wrangler.toml` with automatic D1 migrations applied in test setup.
 
 #### 2. `migrations/0001_initial_schema.sql` (Create)
 
 *   **Type / Scope:** D1 SQLite migration.
-*   **Proposed Changes:** Implement the exact DDL from `Logical & Physical Schema`, including the `CREATE UNIQUE INDEX idx_availability_unique` using `COALESCE(season_id, '')` and seed rows for common US `providers` (Netflix, Max, Hulu, Disney+, Apple TV+, Prime Video, Peacock, Paramount+, Tubi, Pluto TV, Kanopy) with `is_addon` flags.
+*   **Proposed Changes:** Exact DDL from `Logical & Physical Schema` (using `CREATE UNIQUE INDEX idx_availability_unique` — no inline `COALESCE` in `CREATE TABLE`) plus the 17 seeded US `providers` rows (`8` base SVOD, `3` free/FAST, `6` add-on channels).
 
 #### 3. `src/domain/types.ts` (Create)
 
-*   **Type / Scope:** Domain enums, DTOs, and adapter contracts.
-*   **Proposed Changes:** Export canonical string literal unions (`MediaType`, `DateConfidence`, `SeasonStatus`, `SyncStatus`, `MonetizationType`, `AvailabilityScope`, `ReviewStatus`, `WatchlistState`, `PrefType`), `AdapterResult<T>`, `ScoreResult`, `MetadataAdapter`, `AvailabilityAdapter`, `SourceAdapter`, and `SqlExecutor` (`query`/`run`/`batch`).
+*   **Type / Scope:** Domain enums, DTOs, canonical `TMDB_GENRES`, and adapter contracts.
+*   **Proposed Changes:** Export canonical string literal unions (`MediaType`, `DateConfidence`, `SeasonStatus`, `SyncStatus`, `MonetizationType`, `AvailabilityScope`, `ReviewStatus`, `WatchlistState`, `PrefType`, `ApiErrorCode`), `TMDB_GENRES`, `AdapterResult<T>`, `SubrequestBudget`, `ScoreResult`, `WatchlistGroup`, `TitlePreview`, `InboxItem`, `MetadataAdapter`, `AvailabilityAdapter`, and `SourceAdapter`.
 
 #### 4. `src/db/repository.ts` (Create)
 
-*   **Type / Scope:** D1 repository layer.
-*   **Proposed Changes:** All SQL queries live here, accepting a `SqlExecutor` wrapper around `D1Database` (for easy unit testing with local SQLite/Miniflare). Implement CRUD and idempotent upserts for `titles`, `seasons`, `season_parts`, `providers`, `availability` (with `miss_count` and circuit-breaker batch update), `sources`, `source_mentions`, `watchlist_items`, and `taste_preferences`.
+*   **Type / Scope:** D1 repository layer (`new Repository(env.DB)`).
+*   **Proposed Changes:** Encapsulate all D1 SQL queries: idempotent upserts for `titles`, `seasons`, `providers` (including runtime `tmdb:${id}` upsert), `availability` (implementing `ok` omission `miss_count` + `ok_empty` + `stale` semantics), `sources`, `source_mentions`, `watchlist_items` (including `dismissed -> queued` reactivation), and `taste_preferences`.
 
-*   **Phase 1 Checkpoint:** `npm run db:migrate:local && npm run build && npm run lint` passes with zero errors.
+*   **Phase 1 Checkpoint:** `npm run db:migrate:local && npm run typecheck:worker && npm run lint` passes with zero errors.
 
-### Phase 2: Adapters, Scoring, Grouping & Core Unit Tests
+### Phase 2: Adapters, Scoring, Dates, Grouping & Unit Tests
 
 #### 5. `src/adapters/tmdb.ts` (Create)
 
-*   **Type / Scope:** `MetadataAdapter` + `AvailabilityAdapter` (`TMDB_READ_TOKEN` Bearer auth).
-*   **Proposed Changes:** Implement `searchTitles`, `fetchSeriesWithSeasons` (skipping `season_number = 0`), `fetchMovie`, and `fetchUsAvailability` (mapping `flatrate` via `ADD_ON_PROVIDER_IDS` → `subscription_base` / `add_on_channel`, `free`/`ads` → `free_with_ads`, `rent`/`buy` → `rent_buy_excluded`, with `series_fallback` when season-level providers are missing). Return `AdapterResult<T>` distinguishing `ok`, `ok_empty`, `rate_limited`, `transient_error`, and `schema_error`.
+*   **Type / Scope:** `MetadataAdapter` + `AvailabilityAdapter` (`TMDB_READ_TOKEN` Bearer auth, taking `SubrequestBudget`).
+*   **Proposed Changes:** Implement `searchTitles`, `fetchSeriesWithLatestSeason` (skipping `season_number = 0`, passing `?append_to_response=watch/providers` on both series and season endpoints), `fetchMovie`, and `mapUsProviders` (using D1 `providers.is_addon` + regex fallback `/(Amazon|Apple TV|Roku) Channel$/i` for unseeded providers, `series_fallback` when season providers are empty). Return `AdapterResult<T>` distinguishing `ok`, `ok_empty`, `rate_limited`, `transient_error`, and `schema_error`.
 
-#### 6. `src/adapters/tvmaze.ts` (Create)
+#### 6. `src/adapters/rss.ts` (Create)
 
-*   **Type / Scope:** TV air-date supplement (`fetchEpisodeSchedule(imdbId, tvdbId)`).
-*   **Proposed Changes:** Lookup via `/lookup/shows?imdb=` then `?thetvdb=`; fetch `/shows/{id}/episodes`; normalize `airdate` (or UTC `airstamp` converted to `America/New_York`). Return `AdapterResult<EpisodeSchedule[]>`.
+*   **Type / Scope:** `SourceAdapter` with Workers-compatible SSRF, XXE, and HTML guards.
+*   **Proposed Changes:** Implement `validateFeedUrl` (`https:`, port `443`, IP-literal/localhost/private-range rejection), `fetchAndParseFeed` (`redirect: 'manual'` max 3 validated hops, `5s` timeout, streaming `1 MB` body cap, `ETag`/`304`, `<!DOCTYPE`/`<!ENTITY` rejection, `fast-xml-parser` with `processEntities: true`), HTML stripping, `240`-char truncation, `http:`/`https:` link check, and quoted-title candidate extractor.
 
-#### 7. `src/adapters/rss.ts` (Create)
+#### 7. `src/domain/dates.ts` (Create)
 
-*   **Type / Scope:** `SourceAdapter` with SSRF/XXE/HTML guards.
-*   **Proposed Changes:** Implement `validateFeedUrl`, `fetchAndParseFeed` (`fast-xml-parser`, entity expansion off, `5s` timeout, `1 MB` cap, `ETag`/`304`), HTML stripping, `240`-char truncation, `http:`/`https:` link check, and quoted/capitalized candidate title extractor.
+*   **Type / Scope:** Pure season selection, split detection, `date_confidence`, and scheduling logic.
+*   **Proposed Changes:** Implement `getTodayNewYork()`, `selectLatestSeason` (excluding season `0`), `deriveSeasonConfidence` (all 5 ordered rules including `>= 28`-day gap / trailing-undated split detection and `episode_count >= 2` guard on `all_at_once_drop`), and `computeNextCheckAt` (24h / 72h / 7d intervals).
 
 #### 8. `src/scoring/engine.ts` (Create)
 
-*   **Type / Scope:** Deterministic 0–100 recommendation scorer.
-*   **Proposed Changes:** Implement the exact formula in `Deterministic Scoring Formula` (`model_version = 'v1-det'`), returning `{ score, reasons[], modelVersion }`.
+*   **Type / Scope:** Deterministic 0–100 recommendation scorer (`model_version = 'v1-det'`).
+*   **Proposed Changes:** Implement the exact formula in `Deterministic Scoring Formula` (`positiveGenres` union of `genre_like` + `seed_title` genres + `user_rating >= 4`, explicit `genre_avoid` + `>= 2` dismissed penalty, TMDB `vote_average` when `vote_count >= 50`, enabled source `trust_weight` for `pending`/`approved` mentions).
 
 #### 9. `src/domain/grouping.ts` (Create)
 
 *   **Type / Scope:** Pure grouping, filtering, and sorting logic.
-*   **Proposed Changes:** Implement `groupByService` (resolving `canonical_brand_id`, filtering `includeAddons` / `includeRentBuy`), `groupByEndDate` (5 rolling buckets, split-season labels), and `sortItems` (`score`, `end_date` with `NULL` last, `service`).
+*   **Proposed Changes:** Implement `groupByService` (`provider_override_id` precedence, multi-provider duplication across qualifying groups, `includeAddons`/`includeRentBuy` filtering, `Unavailable / Not Streaming` fallback group), `groupByEndDate` (6 mutually exclusive ordered rules including movies and split seasons), and `sortItems` (`score`, `end_date` `NULL` last, `service` using alphabetically first provider).
 
-#### 10. `src/domain/dates.ts` (Create)
+#### 10. `tests/scoring.test.ts`, `tests/grouping.test.ts`, `tests/dates.test.ts`, `tests/adapters.test.ts`, `tests/fixtures/tmdb_tv_airing.json`, `tests/fixtures/tmdb_tv_split_season.json`, `tests/fixtures/tmdb_movie.json`, `tests/fixtures/rss_podcast_feed.xml`, `tests/fixtures/atom_critic_feed.xml` (Create)
 
-*   **Type / Scope:** Pure season selection & `date_confidence` state machine.
-*   **Proposed Changes:** Implement `selectLatestSeason` (excluding season `0`), `deriveSeasonConfidence` (5 deterministic rules), and `computeNextCheckAt` (volatility-based intervals).
+*   **Type / Scope:** Unit tests with static fixtures (zero live network calls).
+*   **Proposed Changes:** Cover deterministic score clamping & `genre_avoid` / `seed_title` / `user_rating >= 4` rules; rolling date buckets, split-season `Part 1 ready / Part 2 TBD`, multi-provider & `Unavailable / Not Streaming` grouping, `provider_override_id`, and movie bucketing; `all_at_once_drop` 1-episode guard; TMDB `results.US` mapping, season `0` skip, and `429` handling; RSS/Atom parsing, `<!ENTITY` rejection, HTML stripping, `1 MB` streaming abort, and SSRF URL/redirect rejection.
 
-#### 11. `tests/scoring.test.ts`, `tests/grouping.test.ts`, `tests/dates.test.ts`, `tests/adapters.test.ts`, `tests/fixtures/` (Create)
-
-*   **Type / Scope:** Unit tests with JSON/XML fixtures (zero live network calls).
-*   **Proposed Changes:** Cover deterministic score clamping & reasons, rolling date buckets & split-season `Part 1 ready / Part 2 TBD`, `add_on_channel` & `rent_buy_excluded` filtering, TMDB `results.US` mapping & season `0` skip, TVmaze null-ID/null-`airdate` handling, RSS Atom vs. RSS parsing, XXE/malformed XML, HTML stripping, and SSRF URL rejection.
-
-*   **Phase 2 Checkpoint:** `npm test && npm run build` passes with zero errors.
+*   **Phase 2 Checkpoint:** `npm test && npm run typecheck:worker && npm run lint` passes with zero errors.
 
 ### Phase 3: Refresh Jobs, Auth Middleware, API Routes & Worker Entrypoint
 
-#### 12. `src/jobs/refresh.ts` (Create)
+#### 11. `src/jobs/refresh.ts` (Create)
 
-*   **Type / Scope:** Bounded scheduled batch jobs.
-*   **Proposed Changes:** Implement `pollSourcesBatch(limit = 3)` (respecting `next_check_at`, `ETag`, exponential backoff, max 3 TMDB lookups per feed item, writing `pending` rows into `source_mentions`) and `refreshSeasonsBatch(limit = 8)` (updating `last_checked_at`/`last_changed_at`, incrementing `miss_count` only on `ok_empty`, removing at `3`, enforcing 50% batch anomaly circuit breaker).
+*   **Type / Scope:** Bounded scheduled batch jobs under `SubrequestBudget(25)`.
+*   **Proposed Changes:** Implement `pollSourcesBatch(limit = 3, maxItems = 10, maxTmdbLookups = 5)` (respecting `next_check_at`, `ETag`, exponential backoff, D1 title match first, exact-match TMDB search + immediate hydration, writing `pending` rows into `source_mentions`) and `refreshMediaBatch(limit = 6)` (refreshing both due `seasons` and due `titles` where `media_type = 'movie'`, updating `last_checked_at`/`last_changed_at`, applying `ok` omission / `ok_empty` `miss_count` removal at `3`, and marking `stale` on errors).
 
-#### 13. `src/api/auth.ts` (Create)
+#### 12. `src/api/auth.ts` (Create)
 
-*   **Type / Scope:** Single-user authentication middleware.
-*   **Proposed Changes:** Verify `Cf-Access-Jwt-Assertion` JWT against `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` (or allow local dev bypass only when `ALLOW_LOCAL_DEV_AUTH === 'true'`). Export `requireCronOrUser` for `POST /api/admin/refresh` checking `X-Cron-Secret`.
+*   **Type / Scope:** Cloudflare Access JWT middleware & CSRF guard.
+*   **Proposed Changes:** Verify `Cf-Access-Jwt-Assertion` RS256 JWT using `jose` (`createRemoteJWKSet` with injectable verifier seam for tests), validating `iss`, `aud`, `exp`, and `nbf`. Fail closed if `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is missing. Allow `ALLOW_LOCAL_DEV_AUTH === 'true'` strictly for `localhost` / `127.0.0.1`. Enforce `Content-Type: application/json` and same-origin `Origin` checks on mutating requests.
 
-#### 14. `src/api/routes.ts` (Create)
+#### 13. `src/api/routes.ts` (Create)
 
 *   **Type / Scope:** Hono API router.
-*   **Proposed Changes:** Implement all endpoints in `API Surface` with request validation and consistent JSON error envelopes (`{ error, code }`).
+*   **Proposed Changes:** Implement all endpoints in `API Surface` (including `GET /api/providers` and `GET /api/titles/:mediaType/:tmdbId/preview`) with request validation and consistent `{ error, code }` envelopes.
 
-#### 15. `src/index.ts` (Create)
+#### 14. `src/index.ts` (Create)
 
 *   **Type / Scope:** Cloudflare Worker entrypoint.
-*   **Proposed Changes:** Export `{ fetch, scheduled }`, mounting `src/api/routes.ts` under `/api/*` and `/health`, delegating other GETs to Cloudflare static assets, and invoking `pollSourcesBatch(3)` + `refreshSeasonsBatch(8)` in `scheduled`.
+*   **Proposed Changes:** Export `{ fetch, scheduled }`, mounting `src/api/routes.ts` under `/api/*` and `/health`, delegating other GETs to `env.ASSETS.fetch(request)`, and running `pollSourcesBatch` + `refreshMediaBatch` under `SubrequestBudget(25)` in `scheduled`.
 
-#### 16. `tests/refresh.test.ts`, `tests/api.test.ts`, `tests/repository.test.ts` (Create)
+#### 15. `tests/refresh.test.ts`, `tests/api.test.ts`, `tests/repository.test.ts` (Create)
 
-*   **Type / Scope:** Integration tests against in-memory SQLite (`better-sqlite3` or D1 local test helper).
-*   **Proposed Changes:** Verify migration DDL, `COALESCE` availability uniqueness, `miss_count` debouncing vs. `transient_error`, 50% circuit breaker, mid-season finale shift preserving user notes/ratings, RSS deduplication, `401` on unauthenticated `/api/*` calls, and `POST /api/inbox/:id/decision` creating a queued watchlist item.
+*   **Type / Scope:** Integration tests running on `@cloudflare/vitest-pool-workers` (Miniflare D1).
+*   **Proposed Changes:** Verify `0001_initial_schema.sql` migration + `idx_availability_unique` with nullable `season_id`, `PRAGMA foreign_keys` cascade behavior, service-switch `miss_count` removal on `ok` omissions vs. `transient_error` preservation, movie refresh scheduling, `SubrequestBudget(25)` enforcement, `(source_id, item_guid, title_id)` multi-title RSS deduplication, `401` on unauthenticated `/api/*`, `seed_title` hydration via `POST /api/preferences`, and `dismissed -> queued` reactivation.
 
-*   **Phase 3 Checkpoint:** `npm test && npm run lint && npm run build` passes.
+*   **Phase 3 Checkpoint:** `npm test && npm run typecheck:worker && npm run lint` passes with zero errors.
 
-### Phase 4: Web UI & Documentation
+### Phase 4: Web UI, Full Build & Documentation
 
-#### 17. `index.html`, `src/ui/main.tsx`, `src/ui/App.tsx`, `src/ui/styles.css` (Create)
+#### 16. `index.html`, `src/ui/main.tsx`, `src/ui/App.tsx`, `src/ui/styles.css` (Create)
 
 *   **Type / Scope:** React + Vite app shell.
-*   **Proposed Changes:** Minimal navigation across Watchlist, Inbox, and Settings, plus Quick Add button and required TMDB + JustWatch attribution footer.
+*   **Proposed Changes:** Navigation across Watchlist, Inbox, and Settings, Quick Add trigger, and required TMDB + JustWatch attribution footer.
 
-#### 18. `src/ui/WatchlistView.tsx`, `src/ui/InboxView.tsx`, `src/ui/QuickAddModal.tsx`, `src/ui/SettingsView.tsx` (Create)
+#### 17. `src/ui/WatchlistView.tsx`, `src/ui/InboxView.tsx`, `src/ui/QuickAddModal.tsx`, `src/ui/SettingsView.tsx` (Create)
 
 *   **Type / Scope:** Core UI screens.
 *   **Proposed Changes:**
-    *   `WatchlistView.tsx`: group toggle (`service` / `end_date`), sort selector (`score` / `end_date` / `service`), `includeAddons` toggle, `date_confidence` / `series_fallback` / `last_checked_at` badges, inline state/rating/override editing.
+    *   `WatchlistView.tsx`: group toggle (`service` / `end_date`), sort selector (`score` / `end_date` / `service`), `includeAddons` / `includeInactive` toggles, `date_confidence` / `part_summary` / `series_fallback` / `last_checked_at` badges, inline state/rating/`provider_override_id` (populated from `GET /api/providers`) editing.
     *   `InboxView.tsx`: `pending` source mentions with short attribution snippet, outbound link, score breakdown, `Approve` / `Dismiss`.
-    *   `QuickAddModal.tsx`: search TMDB, preview resolved US service + finale date, save.
-    *   `SettingsView.tsx`: manage `seed_title` (reusing `/api/titles/search`), `genre_like` / `genre_avoid`, and `sources` (shows clear empty state until user seeds feeds).
+    *   `QuickAddModal.tsx`: search via `/api/titles/search`, preview via `/api/titles/:mediaType/:tmdbId/preview`, save via `POST /api/watchlist`.
+    *   `SettingsView.tsx`: manage `seed_title` (reusing `/api/titles/search`), canonical `TMDB_GENRES` `genre_like` / `genre_avoid` selectors, and `sources` (with clear empty state until user adds feeds).
 
-#### 19. `README.md` (Modify)
+#### 18. `README.md` (Modify)
 
 *   **Type / Scope:** Project documentation.
-*   **Proposed Changes:** Document local setup, `db:migrate:local` / `db:migrate:remote`, required secrets (`TMDB_READ_TOKEN`, `CRON_SECRET`, `CF_ACCESS_AUD`, `CF_ACCESS_TEAM_DOMAIN`), TMDB + JustWatch attribution, how to add initial RSS feeds in Settings, and link to `./docs/designs/curtaincall.md`.
+*   **Proposed Changes:** Document local setup (`dev:worker`, `dev:ui`), `db:migrate:local` / `db:migrate:remote`, required secrets (`TMDB_READ_TOKEN`, `CF_ACCESS_AUD`, `CF_ACCESS_TEAM_DOMAIN`), TMDB + JustWatch attribution, how to add initial RSS feeds in Settings, and link to `./docs/designs/curtaincall.md`.
 
 ### Verification Plan
 
-*   **Compilation / Build:** `npm run build` (strict TypeScript typecheck + Vite UI bundle + Wrangler dry-run Worker bundle).
-*   **Unit & Integration Tests:** `npm test` (Vitest; zero live network calls in CI).
-*   **Static Analysis & Linting:** `npm run lint` (ESLint).
+*   **Compilation / Build:** `npm run build` (`typecheck:worker` + `typecheck:ui` + Vite UI bundle into `dist/` + `wrangler deploy --dry-run`).
+*   **Unit & Integration Tests:** `npm test` (Vitest + `@cloudflare/vitest-pool-workers`; zero live network calls in CI).
+*   **Static Analysis & Linting:** `npm run lint` (ESLint flat config + `typescript-eslint`).
 *   **Manual Smoke Check (Post-Deploy):**
     1. Verify unauthenticated `GET /api/watchlist` returns `401` and `GET /health` returns `200`.
-    2. Quick-add one ongoing weekly series, one complete series, one split-season series, and one movie; verify US service tier badge, `availability_scope`, `date_confidence`, and `last_checked_at`.
-    3. Seed one real RSS feed in `SettingsView`, invoke `POST /api/admin/refresh` with `X-Cron-Secret`, and confirm candidate appears in `InboxView` with sanitized snippet and outbound link; approve and dismiss cleanly.
+    2. Quick-add one ongoing weekly series, one complete series, one split-season series, and one movie via preview; verify US service tier badge, `availability_scope`, `date_confidence`, and `last_checked_at`.
+    3. Seed one RSS feed in `SettingsView`, trigger `POST /api/admin/refresh`, and confirm candidate appears in `InboxView` with sanitized snippet and outbound link; approve and dismiss.
     4. Toggle `groupBy=service`, `groupBy=end_date`, `includeAddons`, and sort across `score`, `end_date`, and `service`.
 
 --------------------------------------------------------------------------------
