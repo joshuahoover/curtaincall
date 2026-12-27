@@ -596,7 +596,7 @@ export class RssSourceAdapter implements SourceAdapter {
 
       let response: Response;
       try {
-        response = await this.fetchImpl(check.url.toString(), {
+        response = await this.fetchImpl.call(globalThis, check.url.toString(), {
           redirect: 'manual',
           headers,
           signal: AbortSignal.timeout(FEED_TIMEOUT_MS),

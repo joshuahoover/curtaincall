@@ -110,6 +110,18 @@ describe('TmdbAdapter', () => {
     const res = await adapter.searchTitles('Severance');
     expect(res.status).toBe('rate_limited');
   });
+
+  it('invokes fetchImpl with globalThis as `this` to avoid Illegal invocation in Workers', async () => {
+    const thisCheckingFetch: typeof fetch = async function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+    const adapter = new TmdbAdapter('test-token', thisCheckingFetch);
+    const res = await adapter.searchTitles('Severance');
+    expect(res.status).toBe('ok_empty');
+  });
 });
 
 describe('RssSourceAdapter & SSRF/XXE guards', () => {
@@ -262,5 +274,20 @@ describe('RssSourceAdapter & SSRF/XXE guards', () => {
     expect(xmlRes.status).toBe('ok');
     if (xmlRes.status !== 'ok') return;
     expect(xmlRes.data.items[0]?.guid).toBe('ep-401');
+  });
+
+  it('invokes fetchImpl with globalThis as `this` to avoid Illegal invocation in Workers', async () => {
+    const thisCheckingFetch: typeof fetch = async function (this: unknown) {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      return new Response(rssPodcastXml, {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+      });
+    };
+    const adapter = new RssSourceAdapter(thisCheckingFetch);
+    const res = await adapter.fetchAndParseFeed('https://example.com/feed.xml', null);
+    expect(res.status).toBe('ok');
   });
 });

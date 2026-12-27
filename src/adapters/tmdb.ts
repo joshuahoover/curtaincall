@@ -113,7 +113,7 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
     }
 
     try {
-      const response = await this.fetchImpl(`${TMDB_BASE_URL}${path}`, {
+      const response = await this.fetchImpl.call(globalThis, `${TMDB_BASE_URL}${path}`, {
         headers: {
           Authorization: `Bearer ${this.readToken}`,
           Accept: 'application/json',
