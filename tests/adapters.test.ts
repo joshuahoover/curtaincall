@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TmdbAdapter } from '../src/adapters/tmdb';
 import {
   parseFeedXml,
+  parseWebPageHtml,
   RssSourceAdapter,
   validateFeedUrl,
 } from '../src/adapters/rss';
@@ -174,5 +175,92 @@ describe('RssSourceAdapter & SSRF/XXE guards', () => {
     const rssBig = new RssSourceAdapter(oversizeFetch);
     const oversized = await rssBig.fetchAndParseFeed('https://feeds.example.com/big', null);
     expect(oversized.status).toBe('schema_error');
+  });
+
+  it('parses HTML web pages, extracts quoted/italic/heading titles, strips nav/footer, and decodes entities', () => {
+    const html = `<!doctype html>
+<html>
+  <head>
+    <title>Best Shows of 2026 &mdash; Critic&rsquo;s Notebook</title>
+    <meta property="og:description" content="Our top picks include &ldquo;Severance&rdquo; and more." />
+    <meta property="article:published_time" content="2026-12-20T15:30:00Z" />
+    <link rel="canonical" href="https://critic.example.com/best-shows-2026" />
+  </head>
+  <body>
+    <nav><a href="/home">Home</a> <em>Nav Noise</em></nav>
+    <main>
+      <article>
+        <h1>Best Shows of 2026</h1>
+        <h2>1. Severance (Apple TV+)</h2>
+        <p>We also loved <em>Dune: Part Two</em> and &ldquo;The Bear&rdquo;.</p>
+      </article>
+    </main>
+    <footer><p>Copyright 2026 <em>Footer Noise</em></p></footer>
+  </body>
+</html>`;
+
+    const res = parseWebPageHtml(html, 'https://critic.example.com/best-shows-2026?utm=1');
+    expect(res.status).toBe('ok');
+    if (res.status !== 'ok') return;
+    expect(res.data).toHaveLength(1);
+    const item = res.data[0]!;
+    expect(item.guid).toBe('https://critic.example.com/best-shows-2026');
+    expect(item.url).toBe('https://critic.example.com/best-shows-2026');
+    expect(item.title).toBe('Best Shows of 2026 — Critic’s Notebook');
+    expect(item.publishedAt).toBe('2026-12-20T15:30:00.000Z');
+    expect(item.candidateTitles).toContain('Severance');
+    expect(item.candidateTitles).toContain('Dune: Part Two');
+    expect(item.candidateTitles).toContain('The Bear');
+    expect(item.candidateTitles).not.toContain('Nav Noise');
+    expect(item.candidateTitles).not.toContain('Footer Noise');
+  });
+
+  it('handles web_page sources in RssSourceAdapter, rejecting binary content and supporting XML fallback', async () => {
+    const pdfFetch: typeof fetch = async () =>
+      new Response('pdf-bytes', {
+        status: 200,
+        headers: { 'content-type': 'application/pdf' },
+      });
+    const adapterPdf = new RssSourceAdapter(pdfFetch);
+    const pdfRes = await adapterPdf.fetchAndParseFeed(
+      'https://example.com/doc.pdf',
+      null,
+      undefined,
+      'web_page',
+    );
+    expect(pdfRes.status).toBe('schema_error');
+
+    const htmlFetch: typeof fetch = async () =>
+      new Response(
+        '<html><head><title>Pick</title></head><body><p>Watch <em>Severance</em>.</p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    const adapterHtml = new RssSourceAdapter(htmlFetch);
+    const htmlRes = await adapterHtml.fetchAndParseFeed(
+      'https://example.com/picks',
+      null,
+      undefined,
+      'web_page',
+    );
+    expect(htmlRes.status).toBe('ok');
+    if (htmlRes.status !== 'ok') return;
+    expect(htmlRes.data.items).toHaveLength(1);
+    expect(htmlRes.data.items[0]?.candidateTitles).toContain('Severance');
+
+    const xmlFetch: typeof fetch = async () =>
+      new Response(rssPodcastXml, {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+      });
+    const adapterXml = new RssSourceAdapter(xmlFetch);
+    const xmlRes = await adapterXml.fetchAndParseFeed(
+      'https://example.com/feed',
+      null,
+      undefined,
+      'web_page',
+    );
+    expect(xmlRes.status).toBe('ok');
+    if (xmlRes.status !== 'ok') return;
+    expect(xmlRes.data.items[0]?.guid).toBe('ep-401');
   });
 });

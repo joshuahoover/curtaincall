@@ -286,10 +286,10 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
       </div>
 
       <div className="panel">
-        <h2>Configured RSS / Atom Sources</h2>
+        <h2>Configured Sources (RSS / Atom &amp; Web URLs)</h2>
         <p className="card-meta" style={{ marginTop: 0 }}>
-          Add HTTPS podcast, newsletter, or critic RSS/Atom feeds. Quoted titles in feed items
-          appear in your Inbox for review.
+          Add HTTPS podcast, newsletter, critic RSS/Atom feeds, or web page URLs. Quoted or
+          highlighted titles in feeds and pages appear in your Inbox for review.
         </p>
 
         <form className="form-row" onSubmit={(e) => void handleCreateSource(e)}>
@@ -304,8 +304,12 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
           <input
             type="url"
             style={{ flex: 1, minWidth: 220 }}
-            placeholder="https://example.com/feed.xml"
-            aria-label="Feed URL"
+            placeholder={
+              sourceType === 'web_page'
+                ? 'https://example.com/best-shows'
+                : 'https://example.com/feed.xml'
+            }
+            aria-label="Source URL"
             value={feedUrl}
             onChange={(e) => setFeedUrl(e.target.value)}
             required
@@ -318,6 +322,7 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
             <option value="podcast">Podcast</option>
             <option value="newsletter">Newsletter</option>
             <option value="critic_rss">Critic RSS</option>
+            <option value="web_page">Web Page (URL)</option>
           </select>
           <input
             type="number"
@@ -336,8 +341,8 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
 
         {sources.length === 0 ? (
           <div className="empty-state">
-            <h3>No RSS sources configured yet</h3>
-            <p>Add your first podcast or review feed above to start populating the Inbox.</p>
+            <h3>No sources configured yet</h3>
+            <p>Add your first podcast, review feed, or web page URL above to start populating the Inbox.</p>
           </div>
         ) : (
           <div className="source-list">

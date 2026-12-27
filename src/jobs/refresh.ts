@@ -177,7 +177,12 @@ export async function pollSourcesBatch(
   for (const source of dueSources) {
     if (!budget.canSpend(1)) break;
 
-    const feedRes = await rss.fetchAndParseFeed(source.feed_url, source.etag, budget);
+    const feedRes = await rss.fetchAndParseFeed(
+      source.feed_url,
+      source.etag,
+      budget,
+      source.source_type,
+    );
     feedsPolled++;
 
     if (feedRes.status !== 'ok') {

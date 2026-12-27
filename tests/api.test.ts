@@ -249,4 +249,30 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(approveRes.status).toBe(200);
   });
+
+  it('allows creating and listing web_page sources via /api/sources', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+
+    const createRes = await app.fetch(
+      new Request('https://app.example.com/api/sources', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: 'Vulture Best TV',
+          feed_url: 'https://www.vulture.com/article/best-tv-shows.html',
+          source_type: 'web_page',
+          trust_weight: 14,
+        }),
+      }),
+      testEnv,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { source: { source_type: string } };
+    expect(created.source.source_type).toBe('web_page');
+  });
 });

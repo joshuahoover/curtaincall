@@ -49,6 +49,7 @@ const VALID_SOURCE_TYPES = new Set<SourceType>([
   'podcast',
   'newsletter',
   'critic_rss',
+  'web_page',
 ]);
 
 const VALID_REVIEW_STATUSES = new Set<ReviewStatus>([

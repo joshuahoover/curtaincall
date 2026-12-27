@@ -32,7 +32,7 @@ export type WatchlistState =
 
 export type PrefType = 'seed_title' | 'genre_like' | 'genre_avoid';
 
-export type SourceType = 'podcast' | 'newsletter' | 'critic_rss';
+export type SourceType = 'podcast' | 'newsletter' | 'critic_rss' | 'web_page';
 
 export type ApiErrorCode =
   | 'UNAUTHORIZED'
@@ -472,5 +472,6 @@ export interface SourceAdapter {
     feedUrl: string,
     etag: string | null,
     budget?: SubrequestBudget,
+    sourceType?: SourceType,
   ): Promise<AdapterResult<ParsedFeedResult>>;
 }

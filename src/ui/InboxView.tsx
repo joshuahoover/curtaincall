@@ -60,8 +60,8 @@ export function InboxView({ refreshSignal, onApproved }: InboxViewProps) {
         <div className="empty-state">
           <h3>No pending suggestions</h3>
           <p>
-            Configure RSS/Atom feeds in Settings and run a refresh to discover titles mentioned by
-            your sources.
+            Configure RSS/Atom feeds or web URLs in Settings and run a refresh to discover titles
+            mentioned by your sources.
           </p>
         </div>
       ) : (

@@ -210,4 +210,76 @@ describe('Refresh Jobs (Miniflare D1)', () => {
     );
     expect(result.subrequestsUsed).toBeLessThanOrEqual(MAX_SUBREQUESTS_PER_RUN);
   });
+
+  it('polls web_page sources, matches HTML titles, and deduplicates across refreshes', async () => {
+    const repo = new Repository(env.DB);
+    const now = new Date('2026-12-26T12:00:00Z');
+
+    await repo.createSource({
+      name: 'Critic Roundup',
+      feedUrl: 'https://critic.example.com/best-of-2026',
+      sourceType: 'web_page',
+      trustWeight: 14,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    let htmlBody = `<html><head><title>Best of 2026</title></head><body><main><h2>1. Severance</h2></main></body></html>`;
+    const mockWebFetch: typeof fetch = async () =>
+      new Response(htmlBody, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+
+    const mockTmdbFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/search/multi?query=Severance')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ id: 95396, media_type: 'tv', name: 'Severance', first_air_date: '2022-02-18' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/search/multi?query=Dune')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ id: 693134, media_type: 'movie', title: 'Dune: Part Two', release_date: '2024-02-27' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/tv/95396/season/2')) {
+        return new Response(JSON.stringify(tvAiringFixture.season2), { status: 200 });
+      }
+      if (url.includes('/tv/95396?')) {
+        return new Response(JSON.stringify(tvAiringFixture.series), { status: 200 });
+      }
+      if (url.includes('/movie/693134?')) {
+        return new Response(JSON.stringify(movieFixture), { status: 200 });
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+
+    const first = await pollSourcesBatch(
+      repo,
+      new RssSourceAdapter(mockWebFetch),
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { now },
+    );
+    expect(first.feedsPolled).toBe(1);
+    expect(first.mentionsCreated).toBe(1);
+
+    // Living web page updated 7 hours later to also mention Dune: Part Two
+    htmlBody = `<html><head><title>Best of 2026</title></head><body><main><h2>1. Severance</h2><h2>2. Dune: Part Two</h2></main></body></html>`;
+    const later = new Date('2026-12-26T19:00:00Z');
+    const second = await pollSourcesBatch(
+      repo,
+      new RssSourceAdapter(mockWebFetch),
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { now: later },
+    );
+    expect(second.mentionsCreated).toBe(1);
+    const inbox = await repo.listInboxJoined('pending');
+    expect(inbox.map((i) => i.title.name).sort()).toEqual(['Dune: Part Two', 'Severance']);
+  });
 });
