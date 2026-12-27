@@ -22,6 +22,9 @@
   --radius: 10px;
   --shadow: light-dark(0 1px 3px rgba(15, 20, 30, 0.08), 0 2px 8px rgba(0, 0, 0, 0.35));
 
+  --color-star-filled: light-dark(#e59f00, #fbbf24);
+  --color-star-empty: light-dark(#b9bcc6, #4d5364);
+
   accent-color: var(--accent);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
@@ -1234,155 +1237,121 @@ dialog.reorder-dialog {
   }
 }
 
-.star-rating {
+.card-controls-primary {
   flex: 1 0 100%;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-top: 2px;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.star-rating-track-wrap {
+.star-rating {
+  --star-size: 1.35rem;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
-.rating {
-  --star-size: 1.55rem;
-  --min: attr(min type(<number>), 0);
-  --max: attr(max type(<number>), 5);
-  --step: attr(step type(<number>), 0.5);
-  --control-value: attr(value type(<number>), 0);
-  --_offset: max(0px, calc((var(--step) - var(--min)) * var(--star-size)));
-  --_dir: to right;
-  --_edge: left;
-  --_clip-left: var(--_offset);
-  --_clip-right: 0px;
-  --_display-value: var(--control-value);
-  --_fill-stop: calc(var(--_offset) + var(--_display-value) * var(--star-size));
-  --_stars-bg: linear-gradient(
-    var(--_dir),
-    var(--color-star-filled) var(--_fill-stop),
-    var(--color-star-empty) 0
-  );
-  --_mask-empty: var(--icon-star-empty) 0 0 / var(--star-size) var(--star-size) repeat-x;
-  --_mask-filled: var(--icon-star-filled) 0 0 / var(--star-size) var(--star-size) repeat-x;
-  --_mask-clip: linear-gradient(var(--_dir), #000 var(--_fill-stop), transparent 0);
+.star-rating-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  inline-size: calc(5 * var(--star-size));
   block-size: var(--star-size);
+  flex-shrink: 0;
 }
 
-.rating:dir(rtl) {
-  --_dir: to left;
-  --_edge: right;
-  --_clip-left: 0px;
-  --_clip-right: var(--_offset);
-}
-
-@media (pointer: coarse) {
-  .rating {
-    --star-size: 2rem;
-  }
-}
-
-@supports not (width: attr(value type(<number>), 0)) {
-  .rating {
-    --min: 0;
-    --max: 5;
-    --step: 0.5;
-    --control-value: 0;
-  }
-}
-
-input[type='range'].rating {
-  --_raw-preview: calc(
-    var(--min) - var(--step) / 2 + var(--pointer-x) * (var(--max) - var(--min) + var(--step))
-  );
-  --_preview-value: clamp(var(--min), round(nearest, var(--_raw-preview), var(--step)), var(--max));
-  --_display-value: var(--_preview-value, var(--control-value));
-  inline-size: calc(var(--_offset) + var(--max) * var(--star-size));
-  margin: 0;
-  margin-inline-start: calc(-1 * var(--_offset));
-  padding: 0;
-  border: 0;
-  appearance: none;
-  background: transparent;
-  cursor: pointer;
-}
-
-input[type='range'].rating:disabled {
-  cursor: not-allowed;
+.star-rating-control[data-disabled] {
   opacity: 0.6;
 }
 
-input[type='range'].rating:focus-visible {
+.star-rating-layer {
+  display: flex;
+  align-items: center;
+  inline-size: calc(5 * var(--star-size));
+  block-size: var(--star-size);
+  pointer-events: none;
+}
+
+.star-rating-empty {
+  color: var(--color-star-empty);
+}
+
+.star-rating-fill-clip {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.star-rating-filled {
+  color: var(--color-star-filled);
+}
+
+.star-rating-icon {
+  inline-size: var(--star-size);
+  block-size: var(--star-size);
+  flex-shrink: 0;
+  display: block;
+}
+
+.star-rating-input {
+  position: absolute;
+  inset: -4px 0;
+  inline-size: 100%;
+  block-size: calc(100% + 8px);
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+  appearance: none;
+  background: transparent;
+}
+
+.star-rating-input:disabled {
+  cursor: not-allowed;
+}
+
+.star-rating-control:has(.star-rating-input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
-input[type='range'].rating::-webkit-slider-runnable-track {
-  block-size: 100%;
-  background: var(--_stars-bg);
-  mask: var(--_mask-empty) add, var(--_mask-clip) intersect, var(--_mask-filled);
-  mask-position: var(--_edge) var(--_offset) top 0, 0 0, var(--_edge) var(--_offset) top 0;
-  clip-path: inset(0 var(--_clip-right) 0 var(--_clip-left));
-}
+@media (pointer: coarse) {
+  .star-rating {
+    --star-size: 1.5rem;
+  }
 
-input[type='range'].rating::-moz-range-track {
-  block-size: 100%;
-  background: var(--_stars-bg);
-  mask: var(--_mask-empty) add, var(--_mask-clip) intersect, var(--_mask-filled);
-  mask-position: var(--_edge) var(--_offset) top 0, 0 0, var(--_edge) var(--_offset) top 0;
-  clip-path: inset(0 var(--_clip-right) 0 var(--_clip-left));
-}
-
-input[type='range'].rating::-webkit-slider-thumb {
-  appearance: none;
-  inline-size: calc(var(--step) * var(--star-size));
-  block-size: 100%;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-input[type='range'].rating::-moz-range-thumb {
-  inline-size: calc(var(--step) * var(--star-size));
-  block-size: 100%;
-  border: 0;
-  background: transparent;
+  .star-rating-input {
+    inset: -8px 0;
+    block-size: calc(100% + 16px);
+  }
 }
 
 @media (forced-colors: active) {
-  .rating {
-    --color-star-filled: light-dark(CanvasText, Highlight);
-    --color-star-empty: color-mix(in srgb, CanvasText 40%, Canvas);
-    forced-color-adjust: none;
+  .star-rating-empty {
+    color: GrayText;
   }
 
-  input[type='range'].rating::-webkit-slider-runnable-track,
-  input[type='range'].rating::-webkit-slider-thumb,
-  input[type='range'].rating::-moz-range-track,
-  input[type='range'].rating::-moz-range-thumb {
-    forced-color-adjust: none;
+  .star-rating-filled {
+    color: Highlight;
   }
 }
 
 .star-rating-value {
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  min-width: 1.8em;
-}
-
-.star-rating-empty-hint {
-  font-size: 0.75rem;
-  color: var(--text-muted);
+  min-width: 1.7em;
 }
 
 .star-rating-clear {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   color: var(--text-muted);
 }

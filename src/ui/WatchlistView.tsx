@@ -1457,31 +1457,33 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                     {item.notes && <div className="card-meta">Note: {item.notes}</div>}
 
                     <div className="card-controls">
-                      <select
-                        aria-label={`State for ${item.name}`}
-                        disabled={isBusy}
-                        value={item.state}
-                        onChange={(e) =>
-                          void handlePatch(item, { state: e.target.value as WatchlistState })
-                        }
-                      >
-                        <option value="queued">Queued</option>
-                        <option value="watching">Watching</option>
-                        <option value="completed">Completed</option>
-                        <option value="dropped">Dropped</option>
-                        <option value="dismissed">Dismissed</option>
-                      </select>
+                      <div className="card-controls-primary">
+                        <select
+                          aria-label={`State for ${item.name}`}
+                          disabled={isBusy}
+                          value={item.state}
+                          onChange={(e) =>
+                            void handlePatch(item, { state: e.target.value as WatchlistState })
+                          }
+                        >
+                          <option value="queued">Queued</option>
+                          <option value="watching">Watching</option>
+                          <option value="completed">Completed</option>
+                          <option value="dropped">Dropped</option>
+                          <option value="dismissed">Dismissed</option>
+                        </select>
 
-                      <StarRating
-                        label={`Rating for ${item.name}`}
-                        disabled={isBusy}
-                        value={item.userRating}
-                        onChange={(rating) =>
-                          void handlePatch(item, {
-                            user_rating: rating,
-                          })
-                        }
-                      />
+                        <StarRating
+                          label={`Rating for ${item.name}`}
+                          disabled={isBusy}
+                          value={item.userRating}
+                          onChange={(rating) =>
+                            void handlePatch(item, {
+                              user_rating: rating,
+                            })
+                          }
+                        />
+                      </div>
 
                       <select
                         aria-label={`Provider override for ${item.name}`}
