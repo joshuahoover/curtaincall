@@ -3,6 +3,7 @@ import {
   GroupByOption,
   MonetizationType,
   SortOption,
+  SyncStatus,
   UNAVAILABLE_SERVICE_GROUP,
   WatchlistGroup,
   WatchlistItemView,
@@ -92,6 +93,37 @@ export function getSelectableProviders(
   return [...byId.entries()]
     .map(([providerId, providerName]) => ({ providerId, providerName }))
     .sort((a, b) => a.providerName.localeCompare(b.providerName));
+}
+
+/**
+ * Selects the highest-priority preferred provider present in active non-rent/buy
+ * availability rows. Returns null when no preferred provider matches so the caller
+ * falls back to existing default ("Auto provider") behavior.
+ */
+export function selectPreferredProviderId(
+  availability: Array<{
+    provider_id: string;
+    monetization_type: MonetizationType;
+    sync_status: SyncStatus;
+  }>,
+  preferredProviderIds: string[],
+): string | null {
+  if (preferredProviderIds.length === 0) return null;
+
+  const availableIds = new Set<string>();
+  for (const row of availability) {
+    if (row.sync_status === 'removed') continue;
+    if (row.monetization_type === 'rent_buy_excluded') continue;
+    availableIds.add(row.provider_id);
+  }
+
+  for (const providerId of preferredProviderIds) {
+    if (availableIds.has(providerId)) {
+      return providerId;
+    }
+  }
+
+  return null;
 }
 
 export function classifyEndDateBucket(

@@ -17,6 +17,7 @@ async function clearMutableTables() {
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
+    env.DB.prepare('DELETE FROM preferred_providers'),
   ]);
 }
 
@@ -510,6 +511,140 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       testEnv,
     );
     expect(csrfRes.status).toBe(403);
+  });
+
+  it('manages ordered preferred providers, auto-selects on add/approve, falls back if unmatched, and leaves existing assignments untouched', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+
+    // Reject unknown provider ID
+    const badRes = await app.fetch(
+      new Request('https://app.example.com/api/preferred-providers', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ provider_ids: ['does_not_exist'] }),
+      }),
+      testEnv,
+    );
+    expect(badRes.status).toBe(400);
+
+    // Set preferred order: Paramount+ > Apple TV+ > Max
+    const saveRes = await app.fetch(
+      new Request('https://app.example.com/api/preferred-providers', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ provider_ids: ['paramount_plus', 'apple_tv_plus', 'max'] }),
+      }),
+      testEnv,
+    );
+    expect(saveRes.status).toBe(200);
+    const saveJson = (await saveRes.json()) as { provider_ids: string[] };
+    expect(saveJson.provider_ids).toEqual(['paramount_plus', 'apple_tv_plus', 'max']);
+
+    // GET returns ordered provider objects
+    const getRes = await app.fetch(
+      new Request('https://app.example.com/api/preferred-providers', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as {
+      preferredProviders: Array<{ id: string; canonicalName: string }>;
+    };
+    expect(getJson.preferredProviders.map((p) => p.id)).toEqual([
+      'paramount_plus',
+      'apple_tv_plus',
+      'max',
+    ]);
+
+    // Add Severance (available on Apple TV+) -> selects apple_tv_plus
+    const addSeriesRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 95396, media_type: 'series' }),
+      }),
+      testEnv,
+    );
+    expect(addSeriesRes.status).toBe(201);
+    const addSeriesJson = (await addSeriesRes.json()) as {
+      item: { id: string; provider_override_id: string | null };
+    };
+    expect(addSeriesJson.item.provider_override_id).toBe('apple_tv_plus');
+
+    // Change preferred list to exclude apple_tv_plus -> existing watchlist item stays on apple_tv_plus
+    await app.fetch(
+      new Request('https://app.example.com/api/preferred-providers', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ provider_ids: ['netflix', 'hulu'] }),
+      }),
+      testEnv,
+    );
+
+    const existingRow = await env.DB.prepare(
+      'SELECT provider_override_id FROM watchlist_items WHERE id = ?',
+    )
+      .bind(addSeriesJson.item.id)
+      .first<{ provider_override_id: string | null }>();
+    expect(existingRow?.provider_override_id).toBe('apple_tv_plus');
+
+    // Add Dune: Part Two (on Max, not in [netflix, hulu]) -> falls back to null ("Auto provider")
+    const addMovieRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 693134, media_type: 'movie' }),
+      }),
+      testEnv,
+    );
+    expect(addMovieRes.status).toBe(201);
+    const addMovieJson = (await addMovieRes.json()) as {
+      item: { id: string; provider_override_id: string | null };
+    };
+    expect(addMovieJson.item.provider_override_id).toBeNull();
+
+    // Inbox approve also uses preferred providers in order
+    await env.DB.prepare(
+      `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, release_date, overview_short, genres_json, vote_average, vote_count, sync_status, created_at)
+       VALUES ('t-inbox', 'movie', 7777, 'Inbox Pick', 2026, '2026-08-01', NULL, '["Drama"]', 8.0, 200, 'ok', '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO availability (id, title_id, season_id, provider_id, region, monetization_type, availability_scope, sync_status, miss_count, last_verified_at)
+       VALUES
+         ('a-inbox-1', 't-inbox', NULL, 'hulu', 'US', 'subscription_base', 'movie', 'ok', 0, '2026-12-26T00:00:00Z'),
+         ('a-inbox-2', 't-inbox', NULL, 'netflix', 'US', 'subscription_base', 'movie', 'ok', 0, '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO sources (id, name, feed_url, source_type, trust_weight, enabled, next_check_at)
+       VALUES ('s-inbox', 'Critic Feed', 'https://example.com/feed.xml', 'critic_rss', 10, 1, '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO source_mentions (id, source_id, title_id, season_id, item_guid, item_url, item_title, short_attribution, published_at, review_status)
+       VALUES ('m-inbox', 's-inbox', 't-inbox', NULL, 'g-1', 'https://example.com/1', 'Review', 'Good', '2026-12-26T00:00:00Z', 'pending')`,
+    ).run();
+
+    const approveRes = await app.fetch(
+      new Request('https://app.example.com/api/inbox/m-inbox/decision', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'approved' }),
+      }),
+      testEnv,
+    );
+    expect(approveRes.status).toBe(200);
+
+    const approvedRow = await env.DB.prepare(
+      'SELECT provider_override_id FROM watchlist_items WHERE title_id = ?',
+    )
+      .bind('t-inbox')
+      .first<{ provider_override_id: string | null }>();
+    expect(approvedRow?.provider_override_id).toBe('netflix');
   });
 });
 

@@ -11,6 +11,7 @@ async function clearMutableTables() {
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
+    env.DB.prepare('DELETE FROM preferred_providers'),
   ]);
 }
 
@@ -274,5 +275,67 @@ describe('Repository (Miniflare D1)', () => {
     const row = rows.find((r) => r.title.id === title.id);
     expect(row?.providerOverrideLogoPath).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
     expect(row?.availability[0]?.provider_logo_path).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
+  });
+
+  it('saves, deduplicates, and returns preferred providers in exact priority order', async () => {
+    const repo = new Repository(env.DB);
+    expect(await repo.listPreferredProviderIds()).toEqual([]);
+
+    const saved = await repo.savePreferredProviders(
+      ['apple_tv_plus', 'netflix', 'apple_tv_plus', 'hulu'],
+      '2026-12-26T00:00:00Z',
+    );
+    expect(saved).toEqual(['apple_tv_plus', 'netflix', 'hulu']);
+    expect(await repo.listPreferredProviderIds()).toEqual(['apple_tv_plus', 'netflix', 'hulu']);
+
+    const records = await repo.listPreferredProviders();
+    expect(records.map((p) => p.canonical_name)).toEqual(['Apple TV+', 'Netflix', 'Hulu']);
+
+    expect(await repo.findMissingProviderId(['netflix', 'nonexistent'])).toBe('nonexistent');
+    expect(await repo.findMissingProviderId(['netflix', 'hulu'])).toBeNull();
+
+    // Reordering replaces the previous list
+    await repo.savePreferredProviders(['hulu', 'max'], '2026-12-26T01:00:00Z');
+    expect(await repo.listPreferredProviderIds()).toEqual(['hulu', 'max']);
+  });
+
+  it('applies initial providerOverrideId on create and preserves existing assignment on reactivate', async () => {
+    const repo = new Repository(env.DB);
+    const title = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 5555,
+      name: 'Reactivation Test Movie',
+      releaseYear: 2026,
+      releaseDate: '2026-07-01',
+      overviewShort: null,
+      genres: ['Drama'],
+      voteAverage: 7.0,
+      voteCount: 150,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    const created = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: null,
+      providerOverrideId: 'netflix',
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+    expect(created.item.provider_override_id).toBe('netflix');
+
+    await repo.updateWatchlistItem(created.item.id, {
+      state: 'dismissed',
+      nowIso: '2026-12-26T01:00:00Z',
+    });
+
+    const reactivated = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: null,
+      providerOverrideId: 'hulu',
+      nowIso: '2026-12-26T02:00:00Z',
+    });
+    expect(reactivated.status).toBe('reactivated');
+    expect(reactivated.item.provider_override_id).toBe('netflix');
   });
 });

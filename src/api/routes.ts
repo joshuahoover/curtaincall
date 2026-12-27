@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { parseGenresJson, Repository } from '../db/repository';
 import { deriveSeasonConfidence, getTodayNewYork } from '../domain/dates';
-import { groupWatchlistItems } from '../domain/grouping';
+import { groupWatchlistItems, selectPreferredProviderId } from '../domain/grouping';
 import {
   ApiErrorCode,
   ApiErrorEnvelope,
@@ -95,6 +95,51 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         logoPath: p.logo_path ?? null,
       })),
     });
+  });
+
+  // GET /api/preferred-providers
+  app.get('/api/preferred-providers', async (c) => {
+    const repo = new Repository(c.env.DB);
+    const preferred = await repo.listPreferredProviders();
+    return c.json({
+      preferredProviders: preferred.map((p) => ({
+        id: p.id,
+        tmdbProviderId: p.tmdb_provider_id,
+        canonicalName: p.canonical_name,
+        isAddon: p.is_addon === 1,
+        logoPath: p.logo_path ?? null,
+      })),
+    });
+  });
+
+  // PUT /api/preferred-providers
+  app.put('/api/preferred-providers', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    if (
+      !Array.isArray(body.provider_ids) ||
+      body.provider_ids.some((id) => typeof id !== 'string' || id.trim() === '')
+    ) {
+      return c.json(
+        apiError('provider_ids must be an array of non-empty provider IDs', 'VALIDATION_ERROR'),
+        400,
+      );
+    }
+
+    const providerIds = body.provider_ids.map((id) => (id as string).trim());
+    const repo = new Repository(c.env.DB);
+    const missingId = await repo.findMissingProviderId(providerIds);
+    if (missingId !== null) {
+      return c.json(apiError(`Unknown provider ID: ${missingId}`, 'VALIDATION_ERROR'), 400);
+    }
+
+    const savedIds = await repo.savePreferredProviders(providerIds, getNow().toISOString());
+    return c.json({ provider_ids: savedIds });
   });
 
   // GET /api/watchlist (pure DB read, zero external calls)
@@ -350,10 +395,17 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       titleId = saved.titleId;
     }
 
+    const [preferredProviderIds, availability] = await Promise.all([
+      repo.listPreferredProviderIds(),
+      repo.listAvailabilityForTarget(titleId, seasonId),
+    ]);
+    const providerOverrideId = selectPreferredProviderId(availability, preferredProviderIds);
+
     const result = await repo.addOrReactivateWatchlistItem({
       titleId,
       seasonId,
       notes,
+      providerOverrideId,
       nowIso,
     });
 
@@ -599,10 +651,16 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         updated.season_id ??
         (await repo.getLatestSeasonForTitle(updated.title_id))?.id ??
         null;
+      const [preferredProviderIds, availability] = await Promise.all([
+        repo.listPreferredProviderIds(),
+        repo.listAvailabilityForTarget(updated.title_id, seasonId),
+      ]);
+      const providerOverrideId = selectPreferredProviderId(availability, preferredProviderIds);
       await repo.addOrReactivateWatchlistItem({
         titleId: updated.title_id,
         seasonId,
         notes: null,
+        providerOverrideId,
         nowIso: getNow().toISOString(),
       });
     }

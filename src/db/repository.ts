@@ -149,6 +149,68 @@ export class Repository {
       .first<ProviderRecord>();
   }
 
+  async listPreferredProviders(): Promise<ProviderRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT p.id, p.tmdb_provider_id, p.canonical_name, p.is_addon, p.logo_path
+         FROM preferred_providers pp
+         JOIN providers p ON p.id = pp.provider_id
+         ORDER BY pp.position ASC`,
+      )
+      .all<ProviderRecord>();
+    return results;
+  }
+
+  async listPreferredProviderIds(): Promise<string[]> {
+    const { results } = await this.db
+      .prepare('SELECT provider_id FROM preferred_providers ORDER BY position ASC')
+      .all<{ provider_id: string }>();
+    return results.map((r) => r.provider_id);
+  }
+
+  async findMissingProviderId(ids: string[]): Promise<string | null> {
+    if (ids.length === 0) return null;
+    const unique = [...new Set(ids)];
+    const placeholders = unique.map(() => '?').join(', ');
+    const { results } = await this.db
+      .prepare(`SELECT id FROM providers WHERE id IN (${placeholders})`)
+      .bind(...unique)
+      .all<{ id: string }>();
+    const found = new Set(results.map((r) => r.id));
+    for (const id of unique) {
+      if (!found.has(id)) return id;
+    }
+    return null;
+  }
+
+  async savePreferredProviders(providerIds: string[], nowIso: string): Promise<string[]> {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const id of providerIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        deduped.push(id);
+      }
+    }
+
+    const stmts: D1PreparedStatement[] = [
+      this.db.prepare('DELETE FROM preferred_providers'),
+    ];
+    for (let i = 0; i < deduped.length; i++) {
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO preferred_providers (provider_id, position, updated_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(deduped[i]!, i, nowIso),
+      );
+    }
+
+    await this.db.batch(stmts);
+    return deduped;
+  }
+
   // --- Titles ---
 
   async getTitleById(id: string): Promise<TitleRecord | null> {
@@ -536,8 +598,10 @@ export class Repository {
     titleId: string;
     seasonId: string | null;
     notes: string | null;
+    providerOverrideId?: string | null;
     nowIso: string;
   }): Promise<{ item: WatchlistItemRecord; status: 'created' | 'reactivated' | 'conflict' }> {
+    const providerOverrideId = input.providerOverrideId ?? null;
     const existing = await this.getWatchlistItemByTitleId(input.titleId);
     if (existing) {
       if (existing.state === 'dismissed') {
@@ -545,10 +609,12 @@ export class Repository {
           .prepare(
             `UPDATE watchlist_items
              SET state = 'queued', season_id = COALESCE(?, season_id),
-                 notes = COALESCE(?, notes), updated_at = ?
+                 notes = COALESCE(?, notes),
+                 provider_override_id = COALESCE(provider_override_id, ?),
+                 updated_at = ?
              WHERE id = ?`,
           )
-          .bind(input.seasonId, input.notes, input.nowIso, existing.id)
+          .bind(input.seasonId, input.notes, providerOverrideId, input.nowIso, existing.id)
           .run();
         return { item: (await this.getWatchlistItemById(existing.id))!, status: 'reactivated' };
       }
@@ -561,9 +627,9 @@ export class Repository {
         `INSERT INTO watchlist_items (
            id, title_id, season_id, state, user_rating, provider_override_id,
            notes, added_at, updated_at
-         ) VALUES (?, ?, ?, 'queued', NULL, NULL, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?)`,
       )
-      .bind(id, input.titleId, input.seasonId, input.notes, input.nowIso, input.nowIso)
+      .bind(id, input.titleId, input.seasonId, providerOverrideId, input.notes, input.nowIso, input.nowIso)
       .run();
 
     return { item: (await this.getWatchlistItemById(id))!, status: 'created' };

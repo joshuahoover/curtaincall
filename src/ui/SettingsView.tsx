@@ -1,6 +1,6 @@
-import { FormEvent, useCallback, useEffect, useId, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { SearchResult, SourceRecord, SourceType } from '../domain/types';
-import { api, PreferencesResponse } from './api';
+import { api, PreferencesResponse, ProviderDto } from './api';
 import { useTitleSearch } from './useTitleSearch';
 
 interface SettingsViewProps {
@@ -10,9 +10,15 @@ interface SettingsViewProps {
 export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
   const [prefs, setPrefs] = useState<PreferencesResponse | null>(null);
   const [sources, setSources] = useState<SourceRecord[]>([]);
+  const [providers, setProviders] = useState<ProviderDto[]>([]);
+  const [preferredProviders, setPreferredProviders] = useState<ProviderDto[]>([]);
+  const [selectedProviderId, setSelectedProviderId] = useState('');
+  const [savingProviders, setSavingProviders] = useState(false);
+  const [providerStatus, setProviderStatus] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seedSearchInputId = useId();
+  const preferredServiceSelectId = useId();
 
   const {
     query: seedQuery,
@@ -40,12 +46,16 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [prefRes, srcRes] = await Promise.all([
+      const [prefRes, srcRes, provRes, preferredRes] = await Promise.all([
         api.getPreferences(),
         api.getSources(),
+        api.getProviders(),
+        api.getPreferredProviders(),
       ]);
       setPrefs(prefRes);
       setSources(srcRes.sources);
+      setProviders(provRes.providers);
+      setPreferredProviders(preferredRes.preferredProviders);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load settings');
     } finally {
@@ -56,6 +66,70 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const availableProviders = useMemo(() => {
+    const selectedIds = new Set(preferredProviders.map((p) => p.id));
+    return providers.filter((p) => !selectedIds.has(p.id));
+  }, [providers, preferredProviders]);
+
+  const savePreferredOrder = async (
+    nextList: ProviderDto[],
+    previousList: ProviderDto[],
+    announcement: string,
+  ) => {
+    setError(null);
+    setPreferredProviders(nextList);
+    setSavingProviders(true);
+    try {
+      await api.savePreferredProviders(nextList.map((p) => p.id));
+      setProviderStatus(announcement);
+    } catch (err) {
+      setPreferredProviders(previousList);
+      setError(err instanceof Error ? err.message : 'Failed to save preferred services');
+    } finally {
+      setSavingProviders(false);
+    }
+  };
+
+  const handleAddPreferredProvider = async () => {
+    if (!selectedProviderId) return;
+    const provider = providers.find((p) => p.id === selectedProviderId);
+    if (!provider) return;
+    const previousList = preferredProviders;
+    const nextList = [...preferredProviders, provider];
+    setSelectedProviderId('');
+    await savePreferredOrder(
+      nextList,
+      previousList,
+      `Added ${provider.canonicalName} at priority ${nextList.length}.`,
+    );
+  };
+
+  const handleMovePreferredProvider = async (index: number, delta: -1 | 1) => {
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= preferredProviders.length) return;
+    const previousList = preferredProviders;
+    const nextList = [...preferredProviders];
+    const [moved] = nextList.splice(index, 1);
+    nextList.splice(targetIndex, 0, moved!);
+    await savePreferredOrder(
+      nextList,
+      previousList,
+      `Moved ${moved!.canonicalName} to priority ${targetIndex + 1} of ${nextList.length}.`,
+    );
+  };
+
+  const handleRemovePreferredProvider = async (providerId: string) => {
+    const removed = preferredProviders.find((p) => p.id === providerId);
+    if (!removed) return;
+    const previousList = preferredProviders;
+    const nextList = preferredProviders.filter((p) => p.id !== providerId);
+    await savePreferredOrder(
+      nextList,
+      previousList,
+      `Removed ${removed.canonicalName} from preferred services.`,
+    );
+  };
 
   const handleSeedSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -151,6 +225,98 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
           {error ?? seedError}
         </div>
       )}
+
+      <div className="panel">
+        <h2>Preferred Streaming Services</h2>
+        <p className="card-meta" style={{ marginTop: 0 }}>
+          When adding a title to your watchlist, CurtainCall selects the first available service
+          from this ordered list. If none match, it falls back to automatic selection as before.
+          Existing watchlist items are not changed.
+        </p>
+
+        <div className="form-row">
+          <label htmlFor={preferredServiceSelectId} className="visually-hidden">
+            Select a preferred streaming service
+          </label>
+          <select
+            id={preferredServiceSelectId}
+            value={selectedProviderId}
+            disabled={savingProviders || availableProviders.length === 0}
+            onChange={(e) => setSelectedProviderId(e.target.value)}
+          >
+            <option value="">
+              {availableProviders.length === 0
+                ? 'All services added'
+                : 'Choose a streaming service…'}
+            </option>
+            {availableProviders.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.canonicalName}
+                {p.isAddon ? ' (Add-on)' : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!selectedProviderId || savingProviders}
+            onClick={() => void handleAddPreferredProvider()}
+          >
+            + Add Service
+          </button>
+        </div>
+
+        <p className="visually-hidden" role="status" aria-live="polite">
+          {providerStatus}
+        </p>
+
+        {preferredProviders.length === 0 ? (
+          <p className="card-meta">No preferred services configured yet.</p>
+        ) : (
+          <ol className="source-list" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {preferredProviders.map((p, idx) => (
+              <li className="source-row" key={p.id}>
+                <div className="preferred-service-main">
+                  <span className="preferred-rank" aria-hidden="true">
+                    {idx + 1}.
+                  </span>
+                  <strong>{p.canonicalName}</strong>
+                  {p.isAddon && <span className="badge">Add-on</span>}
+                </div>
+                <div className="header-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={savingProviders || idx === 0}
+                    aria-label={`Move ${p.canonicalName} up`}
+                    onClick={() => void handleMovePreferredProvider(idx, -1)}
+                  >
+                    ↑ Up
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={savingProviders || idx === preferredProviders.length - 1}
+                    aria-label={`Move ${p.canonicalName} down`}
+                    onClick={() => void handleMovePreferredProvider(idx, 1)}
+                  >
+                    ↓ Down
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={savingProviders}
+                    aria-label={`Remove ${p.canonicalName}`}
+                    onClick={() => void handleRemovePreferredProvider(p.id)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
 
       <div className="panel">
         <h2>Taste Profile — Seed Titles</h2>

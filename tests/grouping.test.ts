@@ -5,6 +5,7 @@ import {
   getSelectableProviders,
   getWatchlistProviderOptions,
   groupWatchlistItems,
+  selectPreferredProviderId,
 } from '../src/domain/grouping';
 import {
   UNAVAILABLE_SERVICE_GROUP,
@@ -624,5 +625,38 @@ describe('custom per-group sort order', () => {
     });
 
     expect(groups[0]?.items.map((i) => i.id)).toEqual(['w-ha', 'w-hb', 'w-low']);
+  });
+});
+
+describe('selectPreferredProviderId', () => {
+  it('picks the first preferred provider present in active availability', () => {
+    const availability = [
+      { provider_id: 'hulu', monetization_type: 'subscription_base' as const, sync_status: 'ok' as const },
+      { provider_id: 'netflix', monetization_type: 'subscription_base' as const, sync_status: 'ok' as const },
+      { provider_id: 'max_amazon', monetization_type: 'add_on_channel' as const, sync_status: 'ok' as const },
+    ];
+
+    expect(selectPreferredProviderId(availability, ['apple_tv_plus', 'max_amazon', 'netflix'])).toBe('max_amazon');
+    expect(selectPreferredProviderId(availability, ['netflix', 'hulu'])).toBe('netflix');
+  });
+
+  it('returns null when preferred list is empty or no preferred provider matches', () => {
+    const availability = [
+      { provider_id: 'hulu', monetization_type: 'subscription_base' as const, sync_status: 'ok' as const },
+    ];
+
+    expect(selectPreferredProviderId(availability, [])).toBeNull();
+    expect(selectPreferredProviderId(availability, ['netflix', 'max'])).toBeNull();
+  });
+
+  it('ignores removed and rent_buy_excluded availability rows', () => {
+    const availability = [
+      { provider_id: 'netflix', monetization_type: 'subscription_base' as const, sync_status: 'removed' as const },
+      { provider_id: 'prime_video', monetization_type: 'rent_buy_excluded' as const, sync_status: 'ok' as const },
+      { provider_id: 'tubi', monetization_type: 'free_with_ads' as const, sync_status: 'ok' as const },
+    ];
+
+    expect(selectPreferredProviderId(availability, ['netflix', 'prime_video', 'tubi'])).toBe('tubi');
+    expect(selectPreferredProviderId(availability, ['netflix', 'prime_video'])).toBeNull();
   });
 });

@@ -659,6 +659,21 @@ html.is-dragging-watchlist * {
   border-radius: 8px;
 }
 
+.preferred-service-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.preferred-rank {
+  min-width: 1.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Native <dialog> modal rules (Modern Web Guidance) */
 dialog {
   padding: 0;

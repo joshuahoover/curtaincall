@@ -65,6 +65,17 @@ export const api = {
     return requestJson('/api/providers');
   },
 
+  getPreferredProviders(): Promise<{ preferredProviders: ProviderDto[] }> {
+    return requestJson('/api/preferred-providers');
+  },
+
+  savePreferredProviders(providerIds: string[]): Promise<{ provider_ids: string[] }> {
+    return requestJson('/api/preferred-providers', {
+      method: 'PUT',
+      body: JSON.stringify({ provider_ids: providerIds }),
+    });
+  },
+
   getWatchlist(params: {
     groupBy: GroupByOption;
     sort: SortOption;
