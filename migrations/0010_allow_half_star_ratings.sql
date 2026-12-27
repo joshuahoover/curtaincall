@@ -1,6 +1,18 @@
 -- Allow half-star user ratings (0.5 to 5.0 in 0.5 increments) instead of integers 1..5
+-- Note: SQLite's PRAGMA defer_foreign_keys = ON does NOT suppress ON DELETE CASCADE during DROP TABLE,
+-- so we explicitly back up and restore watchlist_order around rebuilding watchlist_items.
 
 PRAGMA defer_foreign_keys = ON;
+
+CREATE TABLE watchlist_order_backup (
+  watchlist_item_id TEXT PRIMARY KEY,
+  position INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+INSERT INTO watchlist_order_backup (watchlist_item_id, position, updated_at)
+SELECT watchlist_item_id, position, updated_at
+FROM watchlist_order;
 
 CREATE TABLE watchlist_items_new (
   id TEXT PRIMARY KEY,
@@ -30,3 +42,9 @@ FROM watchlist_items;
 
 DROP TABLE watchlist_items;
 ALTER TABLE watchlist_items_new RENAME TO watchlist_items;
+
+INSERT OR REPLACE INTO watchlist_order (watchlist_item_id, position, updated_at)
+SELECT watchlist_item_id, position, updated_at
+FROM watchlist_order_backup;
+
+DROP TABLE watchlist_order_backup;
