@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyEndDateBucket,
+  filterWatchlistGroupsByProvider,
   getSelectableProviders,
+  getWatchlistProviderOptions,
   groupWatchlistItems,
 } from '../src/domain/grouping';
 import {
@@ -311,4 +313,210 @@ describe('getSelectableProviders', () => {
     expect(getSelectableProviders(item)).toEqual([]);
   });
 });
+
+describe('getWatchlistProviderOptions', () => {
+  it('returns deduplicated qualifying providers sorted alphabetically with unavailable last', () => {
+    const multi = makeItem({
+      id: 'w-multi',
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'disney_plus',
+          providerName: 'Disney+',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const addonOnly = makeItem({
+      id: 'w-addon',
+      availability: [
+        {
+          providerId: 'starz_amazon',
+          providerName: 'Starz (Prime Channel)',
+          monetizationType: 'add_on_channel',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const overridden = makeItem({
+      id: 'w-ovr',
+      providerOverrideId: 'apple_tv_plus',
+      providerOverrideName: 'Apple TV+',
+    });
+
+    const groupsNoAddons = groupWatchlistItems([multi, addonOnly, overridden], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(getWatchlistProviderOptions(groupsNoAddons, false)).toEqual([
+      { id: 'apple_tv_plus', label: 'Apple TV+' },
+      { id: 'disney_plus', label: 'Disney+' },
+      { id: 'hulu', label: 'Hulu' },
+      { id: UNAVAILABLE_SERVICE_GROUP, label: UNAVAILABLE_SERVICE_GROUP },
+    ]);
+
+    const groupsWithAddons = groupWatchlistItems([multi, addonOnly, overridden], {
+      groupBy: 'end_date',
+      sort: 'score',
+      includeAddons: true,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(getWatchlistProviderOptions(groupsWithAddons, true)).toEqual([
+      { id: 'apple_tv_plus', label: 'Apple TV+' },
+      { id: 'disney_plus', label: 'Disney+' },
+      { id: 'hulu', label: 'Hulu' },
+      { id: 'starz_amazon', label: 'Starz (Prime Channel)' },
+    ]);
+  });
+});
+
+describe('filterWatchlistGroupsByProvider', () => {
+  it('returns all groups unchanged when providerId is empty', () => {
+    const groups = groupWatchlistItems([makeItem({})], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(
+      filterWatchlistGroupsByProvider(groups, '', {
+        groupBy: 'service',
+        includeAddons: false,
+      }),
+    ).toBe(groups);
+  });
+
+  it('filters to the matching group when grouped by service', () => {
+    const netflix = makeItem({ id: 'w-n', name: 'Netflix Show' });
+    const hulu = makeItem({
+      id: 'w-h',
+      name: 'Hulu Show',
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const groups = groupWatchlistItems([netflix, hulu], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    const filtered = filterWatchlistGroupsByProvider(groups, 'hulu', {
+      groupBy: 'service',
+      includeAddons: false,
+    });
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.key).toBe('hulu');
+    expect(filtered[0]?.items.map((i) => i.id)).toEqual(['w-h']);
+
+    const empty = filterWatchlistGroupsByProvider(groups, 'missing', {
+      groupBy: 'service',
+      includeAddons: false,
+    });
+    expect(empty).toEqual([]);
+  });
+
+  it('filters items within buckets and drops empty buckets when grouped by end_date', () => {
+    const netflixReady = makeItem({
+      id: 'w-nr',
+      seasonStatus: 'complete',
+      finaleDate: '2026-12-20',
+    });
+    const huluAiring = makeItem({
+      id: 'w-ha',
+      seasonStatus: 'airing',
+      finaleDate: '2027-01-10',
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const addonOnly = makeItem({
+      id: 'w-addon',
+      seasonStatus: 'complete',
+      finaleDate: '2026-12-15',
+      availability: [
+        {
+          providerId: 'starz_amazon',
+          providerName: 'Starz (Prime Channel)',
+          monetizationType: 'add_on_channel',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+
+    const groups = groupWatchlistItems([netflixReady, huluAiring, addonOnly], {
+      groupBy: 'end_date',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    const onlyHulu = filterWatchlistGroupsByProvider(groups, 'hulu', {
+      groupBy: 'end_date',
+      includeAddons: false,
+    });
+    expect(onlyHulu.map((g) => g.key)).toEqual(['Finishes Within 30 Days']);
+    expect(onlyHulu[0]?.items.map((i) => i.id)).toEqual(['w-ha']);
+
+    const onlyUnavailable = filterWatchlistGroupsByProvider(
+      groups,
+      UNAVAILABLE_SERVICE_GROUP,
+      { groupBy: 'end_date', includeAddons: false },
+    );
+    expect(onlyUnavailable.map((g) => g.key)).toEqual(['Ready Now (Complete)']);
+    expect(onlyUnavailable[0]?.items.map((i) => i.id)).toEqual(['w-addon']);
+
+    const starzNoAddons = filterWatchlistGroupsByProvider(groups, 'starz_amazon', {
+      groupBy: 'end_date',
+      includeAddons: false,
+    });
+    expect(starzNoAddons).toEqual([]);
+
+    const starzWithAddons = filterWatchlistGroupsByProvider(groups, 'starz_amazon', {
+      groupBy: 'end_date',
+      includeAddons: true,
+    });
+    expect(starzWithAddons[0]?.items.map((i) => i.id)).toEqual(['w-addon']);
+  });
+});
+
 

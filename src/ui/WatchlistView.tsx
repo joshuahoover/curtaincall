@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   UNAVAILABLE_SERVICE_GROUP,
   type DateConfidence,
@@ -8,7 +8,11 @@ import {
   type WatchlistItemView,
   type WatchlistState,
 } from '../domain/types';
-import { getSelectableProviders } from '../domain/grouping';
+import {
+  filterWatchlistGroupsByProvider,
+  getSelectableProviders,
+  getWatchlistProviderOptions,
+} from '../domain/grouping';
 import { api, ProviderDto } from './api';
 
 interface WatchlistViewProps {
@@ -133,6 +137,7 @@ function resolveSelectedService(
   group: WatchlistGroup,
   providers: ProviderDto[],
   includeAddons: boolean,
+  providerFilter?: string,
 ): { name: string; logoPath: string | null } | null {
   if (groupBy === 'service') {
     if (group.key === UNAVAILABLE_SERVICE_GROUP) {
@@ -149,6 +154,10 @@ function resolveSelectedService(
     return { name: group.label, logoPath };
   }
 
+  if (providerFilter === UNAVAILABLE_SERVICE_GROUP) {
+    return null;
+  }
+
   if (item.providerOverrideId && item.providerOverrideName) {
     const logoPath =
       item.providerOverrideLogoPath ??
@@ -162,7 +171,8 @@ function resolveSelectedService(
       a.syncStatus !== 'removed' &&
       (a.monetizationType === 'subscription_base' ||
         a.monetizationType === 'free_with_ads' ||
-        (includeAddons && a.monetizationType === 'add_on_channel')),
+        (includeAddons && a.monetizationType === 'add_on_channel')) &&
+      (!providerFilter || a.providerId === providerFilter),
   );
   if (!qualifying) return null;
 
@@ -178,6 +188,7 @@ function resolveSelectedService(
 export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
   const [groupBy, setGroupBy] = useState<GroupByOption>('service');
   const [sort, setSort] = useState<SortOption>('score');
+  const [providerFilter, setProviderFilter] = useState<string>('');
   const [includeAddons, setIncludeAddons] = useState(false);
   const [includeInactive, setIncludeInactive] = useState(false);
 
@@ -265,6 +276,38 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }
   };
 
+  const providerOptions = useMemo(() => {
+    const derived = getWatchlistProviderOptions(groups, includeAddons);
+    if (!providerFilter || derived.some((opt) => opt.id === providerFilter)) {
+      return derived;
+    }
+    const fallbackLabel =
+      providerFilter === UNAVAILABLE_SERVICE_GROUP
+        ? UNAVAILABLE_SERVICE_GROUP
+        : (providers.find((p) => p.id === providerFilter)?.canonicalName ?? providerFilter);
+    return [...derived, { id: providerFilter, label: fallbackLabel }].sort((a, b) => {
+      if (a.id === UNAVAILABLE_SERVICE_GROUP) return 1;
+      if (b.id === UNAVAILABLE_SERVICE_GROUP) return -1;
+      return a.label.localeCompare(b.label);
+    });
+  }, [groups, includeAddons, providerFilter, providers]);
+
+  const selectedProviderLabel = useMemo(() => {
+    if (!providerFilter) return '';
+    return (
+      providerOptions.find((opt) => opt.id === providerFilter)?.label ?? providerFilter
+    );
+  }, [providerFilter, providerOptions]);
+
+  const visibleGroups = useMemo(
+    () =>
+      filterWatchlistGroupsByProvider(groups, providerFilter, {
+        groupBy,
+        includeAddons,
+      }),
+    [groups, providerFilter, groupBy, includeAddons],
+  );
+
   return (
     <section aria-label="Watchlist">
       <div className="toolbar">
@@ -290,6 +333,22 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
             <option value="score">Recommendation Score</option>
             <option value="end_date">Season Completion Date</option>
             <option value="service">Service Name</option>
+          </select>
+        </div>
+
+        <div className="control-group">
+          <label htmlFor="wl-provider">Service</label>
+          <select
+            id="wl-provider"
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+          >
+            <option value="">All services</option>
+            {providerOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -336,8 +395,20 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
             + Quick Add Title
           </button>
         </div>
+      ) : visibleGroups.length === 0 ? (
+        <div className="empty-state">
+          <h3>No titles match {selectedProviderLabel}</h3>
+          <p>Try choosing another service provider or clear the filter to view your full watchlist.</p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setProviderFilter('')}
+          >
+            Clear filter
+          </button>
+        </div>
       ) : (
-        groups.map((group) => (
+        visibleGroups.map((group) => (
           <div className="group-section" key={group.key}>
             <div className="group-header">
               <h2>{group.label}</h2>
@@ -359,6 +430,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                   group,
                   providers,
                   includeAddons,
+                  providerFilter,
                 );
                 const isConfirmedEnd =
                   item.mediaType === 'series' &&

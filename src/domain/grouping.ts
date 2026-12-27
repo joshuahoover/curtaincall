@@ -261,3 +261,82 @@ export function groupWatchlistItems(
   }
   return groupByEndDate(items, options);
 }
+
+export interface WatchlistProviderOption {
+  id: string;
+  label: string;
+}
+
+export function getWatchlistProviderOptions(
+  groups: WatchlistGroup[],
+  includeAddons: boolean,
+  includeRentBuy = false,
+): WatchlistProviderOption[] {
+  const byId = new Map<string, string>();
+  const seenItemIds = new Set<string>();
+
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (seenItemIds.has(item.id)) continue;
+      seenItemIds.add(item.id);
+
+      const qualifying = getQualifyingProviders(item, includeAddons, includeRentBuy);
+      if (qualifying.length === 0) {
+        if (!byId.has(UNAVAILABLE_SERVICE_GROUP)) {
+          byId.set(UNAVAILABLE_SERVICE_GROUP, UNAVAILABLE_SERVICE_GROUP);
+        }
+        continue;
+      }
+
+      for (const provider of qualifying) {
+        if (!byId.has(provider.providerId)) {
+          byId.set(provider.providerId, provider.providerName);
+        }
+      }
+    }
+  }
+
+  return [...byId.entries()]
+    .sort(([aKey, aLabel], [bKey, bLabel]) => {
+      if (aKey === UNAVAILABLE_SERVICE_GROUP) return 1;
+      if (bKey === UNAVAILABLE_SERVICE_GROUP) return -1;
+      return aLabel.localeCompare(bLabel);
+    })
+    .map(([id, label]) => ({ id, label }));
+}
+
+export function filterWatchlistGroupsByProvider(
+  groups: WatchlistGroup[],
+  providerId: string,
+  options: {
+    groupBy: GroupByOption;
+    includeAddons: boolean;
+    includeRentBuy?: boolean;
+  },
+): WatchlistGroup[] {
+  if (!providerId) return groups;
+
+  if (options.groupBy === 'service') {
+    return groups.filter((group) => group.key === providerId);
+  }
+
+  const includeRentBuy = options.includeRentBuy ?? false;
+
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        const qualifying = getQualifyingProviders(
+          item,
+          options.includeAddons,
+          includeRentBuy,
+        );
+        if (providerId === UNAVAILABLE_SERVICE_GROUP) {
+          return qualifying.length === 0;
+        }
+        return qualifying.some((p) => p.providerId === providerId);
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
