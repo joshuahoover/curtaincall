@@ -808,5 +808,55 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(csrfRes.status).toBe(403);
   });
-});
 
+  it('accepts half-star user ratings (0.5..5) and null, and rejects invalid ratings', async () => {
+    const nowIso = '2026-10-01T12:00:00.000Z';
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      Origin: 'https://app.example.com',
+      'Content-Type': 'application/json',
+    };
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, release_date, overview_short, genres_json, vote_average, vote_count, sync_status, last_checked_at, last_changed_at, next_check_at, created_at)
+         VALUES ('t-rate', 'movie', 9901, 'Rate Me', 2026, '2026-01-01', NULL, '["Drama"]', 8.0, 200, 'ok', ?, NULL, ?, ?)`,
+      ).bind(nowIso, nowIso, nowIso),
+      env.DB.prepare(
+        `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+         VALUES ('w-rate', 't-rate', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
+      ).bind(nowIso, nowIso),
+    ]);
+
+    for (const validRating of [0.5, 1, 3.5, 4.5, 5, null]) {
+      const res = await app.fetch(
+        new Request('https://app.example.com/api/watchlist/w-rate', {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ user_rating: validRating }),
+        }),
+        testEnv,
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { item: { user_rating: number | null } };
+      expect(json.item.user_rating).toBe(validRating);
+    }
+
+    for (const invalidRating of [0, 5.5, 3.3, -1, '3.5']) {
+      const res = await app.fetch(
+        new Request('https://app.example.com/api/watchlist/w-rate', {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ user_rating: invalidRating }),
+        }),
+        testEnv,
+      );
+      expect(res.status).toBe(400);
+    }
+
+    await expect(
+      env.DB.prepare(`UPDATE watchlist_items SET user_rating = 3.3 WHERE id = 'w-rate'`).run(),
+    ).rejects.toThrow();
+  });
+});

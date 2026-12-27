@@ -24,6 +24,7 @@ import {
   reorderArray,
 } from '../domain/ordering';
 import { api, ProviderDto } from './api';
+import { StarRating } from './StarRating';
 import { TmdbTitleLink } from './TmdbTitleLink';
 import { WatchlistReorderModal } from './WatchlistReorderModal';
 
@@ -1471,23 +1472,16 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                         <option value="dismissed">Dismissed</option>
                       </select>
 
-                      <select
-                        aria-label={`Rating for ${item.name}`}
+                      <StarRating
+                        label={`Rating for ${item.name}`}
                         disabled={isBusy}
-                        value={item.userRating ?? ''}
-                        onChange={(e) =>
+                        value={item.userRating}
+                        onChange={(rating) =>
                           void handlePatch(item, {
-                            user_rating: e.target.value ? Number(e.target.value) : null,
+                            user_rating: rating,
                           })
                         }
-                      >
-                        <option value="">No rating</option>
-                        <option value="5">★★★★★ (5)</option>
-                        <option value="4">★★★★ (4)</option>
-                        <option value="3">★★★ (3)</option>
-                        <option value="2">★★ (2)</option>
-                        <option value="1">★ (1)</option>
-                      </select>
+                      />
 
                       <select
                         aria-label={`Provider override for ${item.name}`}

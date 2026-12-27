@@ -556,13 +556,17 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
         userRating = null;
       } else if (
         typeof body.user_rating === 'number' &&
-        Number.isInteger(body.user_rating) &&
-        body.user_rating >= 1 &&
+        Number.isFinite(body.user_rating) &&
+        Number.isInteger(body.user_rating * 2) &&
+        body.user_rating >= 0.5 &&
         body.user_rating <= 5
       ) {
         userRating = body.user_rating;
       } else {
-        return c.json(apiError('user_rating must be an integer 1..5 or null', 'VALIDATION_ERROR'), 400);
+        return c.json(
+          apiError('user_rating must be between 0.5 and 5 in 0.5 increments, or null', 'VALIDATION_ERROR'),
+          400,
+        );
       }
     }
 
