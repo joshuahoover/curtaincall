@@ -658,5 +658,155 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       .first<{ provider_override_id: string | null }>();
     expect(approvedRow?.provider_override_id).toBe('netflix');
   });
+
+  it('defaults watchlist to no grouping and persists grouping, sort, and filter preferences', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+
+    // Add a title so GET /api/watchlist returns a group
+    await env.DB.prepare(
+      `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, release_date, overview_short, genres_json, vote_average, vote_count, sync_status, created_at)
+       VALUES ('t-pref-1', 'series', 501, 'Pref Test Show', 2026, '2026-01-01', NULL, '["Drama"]', 8.1, 100, 'ok', '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO availability (id, title_id, season_id, provider_id, region, monetization_type, availability_scope, sync_status, miss_count, last_verified_at)
+       VALUES ('a-pref-1', 't-pref-1', NULL, 'netflix', 'US', 'subscription_base', 'series_fallback', 'ok', 0, '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO watchlist_items (id, title_id, season_id, state, added_at, updated_at)
+       VALUES ('w-pref-1', 't-pref-1', NULL, 'queued', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')`,
+    ).run();
+
+    // GET /api/watchlist without groupBy defaults to 'none' (All Titles)
+    const defaultWlRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(defaultWlRes.status).toBe(200);
+    const defaultWlJson = (await defaultWlRes.json()) as {
+      groups: Array<{ key: string; label: string; items: Array<{ id: string }> }>;
+    };
+    expect(defaultWlJson.groups).toHaveLength(1);
+    expect(defaultWlJson.groups[0]!.key).toBe('all');
+    expect(defaultWlJson.groups[0]!.label).toBe('All Titles');
+
+    // GET /api/watchlist/preferences returns defaults before any save
+    const initialPrefRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/preferences', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(initialPrefRes.status).toBe(200);
+    const initialPrefJson = (await initialPrefRes.json()) as {
+      preferences: {
+        groupBy: string;
+        sort: string;
+        providerFilter: string;
+        includeAddons: boolean;
+        includeInactive: boolean;
+      };
+    };
+    expect(initialPrefJson.preferences).toEqual({
+      groupBy: 'none',
+      sort: 'custom',
+      providerFilter: '',
+      includeAddons: false,
+      includeInactive: false,
+    });
+
+    // Save custom view preferences
+    const putRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/preferences', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          groupBy: 'end_date',
+          sort: 'score',
+          providerFilter: 'netflix',
+          includeAddons: true,
+          includeInactive: true,
+        }),
+      }),
+      testEnv,
+    );
+    expect(putRes.status).toBe(200);
+    const putJson = (await putRes.json()) as { preferences: typeof initialPrefJson.preferences };
+    expect(putJson.preferences).toEqual({
+      groupBy: 'end_date',
+      sort: 'score',
+      providerFilter: 'netflix',
+      includeAddons: true,
+      includeInactive: true,
+    });
+
+    // Partial update merges with existing persisted values
+    const patchRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/preferences', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ groupBy: 'service' }),
+      }),
+      testEnv,
+    );
+    expect(patchRes.status).toBe(200);
+    const patchJson = (await patchRes.json()) as { preferences: typeof initialPrefJson.preferences };
+    expect(patchJson.preferences).toEqual({
+      groupBy: 'service',
+      sort: 'score',
+      providerFilter: 'netflix',
+      includeAddons: true,
+      includeInactive: true,
+    });
+
+    // Subsequent GET returns persisted view preferences
+    const afterPrefRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/preferences', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(afterPrefRes.status).toBe(200);
+    const afterPrefJson = (await afterPrefRes.json()) as {
+      preferences: typeof initialPrefJson.preferences;
+    };
+    expect(afterPrefJson.preferences).toEqual(patchJson.preferences);
+
+    // Invalid payloads are rejected
+    for (const badBody of [
+      { groupBy: 'invalid' },
+      { sort: 'invalid' },
+      { providerFilter: 123 },
+      { includeAddons: 'true' },
+      { includeInactive: 1 },
+    ]) {
+      const badRes = await app.fetch(
+        new Request('https://app.example.com/api/watchlist/preferences', {
+          method: 'PUT',
+          headers: authHeaders,
+          body: JSON.stringify(badBody),
+        }),
+        testEnv,
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // Cross-origin PUT is rejected by CSRF protection
+    const csrfRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/preferences', {
+        method: 'PUT',
+        headers: { ...authHeaders, Origin: 'https://evil.example.com' },
+        body: JSON.stringify({ groupBy: 'none' }),
+      }),
+      testEnv,
+    );
+    expect(csrfRes.status).toBe(403);
+  });
 });
 

@@ -49,6 +49,22 @@ export type ApiErrorCode =
 export type GroupByOption = 'none' | 'service' | 'end_date';
 export type SortOption = 'custom' | 'score' | 'end_date' | 'service';
 
+export interface WatchlistViewPreferences {
+  groupBy: GroupByOption;
+  sort: SortOption;
+  providerFilter: string;
+  includeAddons: boolean;
+  includeInactive: boolean;
+}
+
+export const DEFAULT_WATCHLIST_VIEW_PREFERENCES: WatchlistViewPreferences = {
+  groupBy: 'none',
+  sort: 'custom',
+  providerFilter: '',
+  includeAddons: false,
+  includeInactive: false,
+};
+
 export type EndDateBucket =
   | 'Ready Now (Complete)'
   | 'Finishes Within 30 Days'

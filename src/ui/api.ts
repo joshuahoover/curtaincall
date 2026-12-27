@@ -10,6 +10,7 @@ import type {
   TitlePreview,
   WatchlistGroup,
   WatchlistState,
+  WatchlistViewPreferences,
 } from '../domain/types';
 
 export interface ProviderDto {
@@ -138,6 +139,19 @@ export const api = {
     return requestJson('/api/watchlist/order', {
       method: 'PUT',
       body: JSON.stringify({ item_ids: itemIds }),
+    });
+  },
+
+  getWatchlistPreferences(): Promise<{ preferences: WatchlistViewPreferences }> {
+    return requestJson('/api/watchlist/preferences');
+  },
+
+  saveWatchlistPreferences(
+    preferences: Partial<WatchlistViewPreferences>,
+  ): Promise<{ preferences: WatchlistViewPreferences }> {
+    return requestJson('/api/watchlist/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(preferences),
     });
   },
 

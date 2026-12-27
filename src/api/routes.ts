@@ -58,6 +58,9 @@ const VALID_REVIEW_STATUSES = new Set<ReviewStatus>([
   'dismissed',
 ]);
 
+const VALID_GROUP_BY_OPTIONS = new Set<GroupByOption>(['none', 'service', 'end_date']);
+const VALID_SORT_OPTIONS = new Set<SortOption>(['custom', 'score', 'end_date', 'service']);
+
 const CANONICAL_GENRE_SET = new Set<string>(TMDB_GENRES);
 
 function apiError(error: string, code: ApiErrorCode): ApiErrorEnvelope {
@@ -144,7 +147,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/watchlist (pure DB read, zero external calls)
   app.get('/api/watchlist', async (c) => {
-    const groupByRaw = c.req.query('groupBy') ?? 'service';
+    const groupByRaw = c.req.query('groupBy') ?? 'none';
     const sortRaw = c.req.query('sort') ?? 'custom';
     if (groupByRaw !== 'none' && groupByRaw !== 'service' && groupByRaw !== 'end_date') {
       return c.json(apiError('Invalid groupBy parameter', 'VALIDATION_ERROR'), 400);
@@ -448,6 +451,85 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     return c.json({
       item_ids: savedIds,
     });
+  });
+
+  // GET /api/watchlist/preferences
+  app.get('/api/watchlist/preferences', async (c) => {
+    const repo = new Repository(c.env.DB);
+    const preferences = await repo.getWatchlistViewPreferences();
+    return c.json({ preferences });
+  });
+
+  // PUT /api/watchlist/preferences
+  app.put('/api/watchlist/preferences', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const repo = new Repository(c.env.DB);
+    const current = await repo.getWatchlistViewPreferences();
+
+    let groupBy = current.groupBy;
+    if (body.groupBy !== undefined) {
+      if (
+        typeof body.groupBy !== 'string' ||
+        !VALID_GROUP_BY_OPTIONS.has(body.groupBy as GroupByOption)
+      ) {
+        return c.json(apiError('Invalid groupBy preference', 'VALIDATION_ERROR'), 400);
+      }
+      groupBy = body.groupBy as GroupByOption;
+    }
+
+    let sort = current.sort;
+    if (body.sort !== undefined) {
+      if (typeof body.sort !== 'string' || !VALID_SORT_OPTIONS.has(body.sort as SortOption)) {
+        return c.json(apiError('Invalid sort preference', 'VALIDATION_ERROR'), 400);
+      }
+      sort = body.sort as SortOption;
+    }
+
+    let providerFilter = current.providerFilter;
+    if (body.providerFilter !== undefined) {
+      if (typeof body.providerFilter !== 'string') {
+        return c.json(
+          apiError('providerFilter must be a string', 'VALIDATION_ERROR'),
+          400,
+        );
+      }
+      providerFilter = body.providerFilter;
+    }
+
+    let includeAddons = current.includeAddons;
+    if (body.includeAddons !== undefined) {
+      if (typeof body.includeAddons !== 'boolean') {
+        return c.json(
+          apiError('includeAddons must be a boolean', 'VALIDATION_ERROR'),
+          400,
+        );
+      }
+      includeAddons = body.includeAddons;
+    }
+
+    let includeInactive = current.includeInactive;
+    if (body.includeInactive !== undefined) {
+      if (typeof body.includeInactive !== 'boolean') {
+        return c.json(
+          apiError('includeInactive must be a boolean', 'VALIDATION_ERROR'),
+          400,
+        );
+      }
+      includeInactive = body.includeInactive;
+    }
+
+    const preferences = await repo.saveWatchlistViewPreferences(
+      { groupBy, sort, providerFilter, includeAddons, includeInactive },
+      getNow().toISOString(),
+    );
+
+    return c.json({ preferences });
   });
 
   // PATCH /api/watchlist/:id

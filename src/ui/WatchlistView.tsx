@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_WATCHLIST_VIEW_PREFERENCES,
   UNAVAILABLE_SERVICE_GROUP,
   type DateConfidence,
   type GroupByOption,
@@ -7,6 +8,7 @@ import {
   type WatchlistGroup,
   type WatchlistItemView,
   type WatchlistState,
+  type WatchlistViewPreferences,
 } from '../domain/types';
 import {
   filterWatchlistGroupsByProvider,
@@ -348,11 +350,20 @@ function animateFlip(
 }
 
 export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
-  const [groupBy, setGroupBy] = useState<GroupByOption>('service');
-  const [sort, setSort] = useState<SortOption>('custom');
-  const [providerFilter, setProviderFilter] = useState<string>('');
-  const [includeAddons, setIncludeAddons] = useState(false);
-  const [includeInactive, setIncludeInactive] = useState(false);
+  const [groupBy, setGroupBy] = useState<GroupByOption>(
+    DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy,
+  );
+  const [sort, setSort] = useState<SortOption>(DEFAULT_WATCHLIST_VIEW_PREFERENCES.sort);
+  const [providerFilter, setProviderFilter] = useState<string>(
+    DEFAULT_WATCHLIST_VIEW_PREFERENCES.providerFilter,
+  );
+  const [includeAddons, setIncludeAddons] = useState(
+    DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeAddons,
+  );
+  const [includeInactive, setIncludeInactive] = useState(
+    DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeInactive,
+  );
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
 
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
   const [providers, setProviders] = useState<ProviderDto[]>([]);
@@ -370,6 +381,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const requestSeqRef = useRef(0);
   const skipNextLoadRef = useRef(false);
   const groupsRef = useRef<WatchlistGroup[]>(groups);
+  const prefsRef = useRef<WatchlistViewPreferences>({
+    ...DEFAULT_WATCHLIST_VIEW_PREFERENCES,
+  });
   const activeDragRef = useRef<ActivePointerDrag | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const lastAutoScrollTsRef = useRef<number>(0);
@@ -380,6 +394,86 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   useEffect(() => {
     groupsRef.current = groups;
   }, [groups]);
+
+  useEffect(() => {
+    prefsRef.current = { groupBy, sort, providerFilter, includeAddons, includeInactive };
+  }, [groupBy, sort, providerFilter, includeAddons, includeInactive]);
+
+  const persistViewPrefs = useCallback((patch: Partial<WatchlistViewPreferences>) => {
+    const next: WatchlistViewPreferences = { ...prefsRef.current, ...patch };
+    prefsRef.current = next;
+    void api.saveWatchlistPreferences(next).catch(() => {
+      // Keep UI responsive; transient preference save failures should not block viewing
+    });
+  }, []);
+
+  const updateGroupBy = useCallback(
+    (next: GroupByOption) => {
+      setGroupBy(next);
+      persistViewPrefs({ groupBy: next });
+    },
+    [persistViewPrefs],
+  );
+
+  const updateSort = useCallback(
+    (next: SortOption) => {
+      setSort(next);
+      persistViewPrefs({ sort: next });
+    },
+    [persistViewPrefs],
+  );
+
+  const updateProviderFilter = useCallback(
+    (next: string) => {
+      setProviderFilter(next);
+      persistViewPrefs({ providerFilter: next });
+    },
+    [persistViewPrefs],
+  );
+
+  const updateIncludeAddons = useCallback(
+    (next: boolean) => {
+      setIncludeAddons(next);
+      persistViewPrefs({ includeAddons: next });
+    },
+    [persistViewPrefs],
+  );
+
+  const updateIncludeInactive = useCallback(
+    (next: boolean) => {
+      setIncludeInactive(next);
+      persistViewPrefs({ includeInactive: next });
+    },
+    [persistViewPrefs],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getWatchlistPreferences()
+      .then((res) => {
+        if (cancelled) return;
+        const p = res.preferences;
+        prefsRef.current = p;
+        setGroupBy(p.groupBy);
+        setSort(p.sort);
+        setProviderFilter(p.providerFilter);
+        setIncludeAddons(p.includeAddons);
+        setIncludeInactive(p.includeInactive);
+      })
+      .catch(() => {
+        // Fall back to default view preferences if loading preferences fails
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setPrefsLoaded(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const announce = useCallback((message: string) => {
     setLiveStatus('');
@@ -449,12 +543,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   );
 
   useEffect(() => {
+    if (!prefsLoaded) return;
     if (skipNextLoadRef.current) {
       skipNextLoadRef.current = false;
       return;
     }
     void loadData();
-  }, [loadData, refreshSignal]);
+  }, [loadData, prefsLoaded, refreshSignal]);
 
   const persistGlobalOrder = useCallback(
     async (
@@ -467,6 +562,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       if (switchToCustomSort) {
         skipNextLoadRef.current = true;
         setSort('custom');
+        persistViewPrefs({ sort: 'custom' });
       }
       try {
         await api.saveWatchlistOrder(orderedGlobalIds);
@@ -478,12 +574,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         if (switchToCustomSort) {
           skipNextLoadRef.current = true;
           setSort(previousSort);
+          persistViewPrefs({ sort: previousSort });
         }
         setError(message);
         return message;
       }
     },
-    [sort],
+    [persistViewPrefs, sort],
   );
 
   const commitGlobalOrderIds = useCallback(
@@ -1040,7 +1137,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <select
             id="wl-groupby"
             value={groupBy}
-            onChange={(e) => setGroupBy(e.target.value as GroupByOption)}
+            onChange={(e) => updateGroupBy(e.target.value as GroupByOption)}
           >
             <option value="none">No Grouping</option>
             <option value="service">US Streaming Service</option>
@@ -1053,7 +1150,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <select
             id="wl-sort"
             value={sort}
-            onChange={(e) => setSort(e.target.value as SortOption)}
+            onChange={(e) => updateSort(e.target.value as SortOption)}
           >
             <option value="custom">Custom Order</option>
             <option value="score">Recommendation Score</option>
@@ -1067,7 +1164,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <select
             id="wl-provider"
             value={providerFilter}
-            onChange={(e) => setProviderFilter(e.target.value)}
+            onChange={(e) => updateProviderFilter(e.target.value)}
           >
             <option value="">All services</option>
             {providerOptions.map((opt) => (
@@ -1082,7 +1179,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <input
             type="checkbox"
             checked={includeAddons}
-            onChange={(e) => setIncludeAddons(e.target.checked)}
+            onChange={(e) => updateIncludeAddons(e.target.checked)}
           />
           Include add-on channels
         </label>
@@ -1091,7 +1188,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <input
             type="checkbox"
             checked={includeInactive}
-            onChange={(e) => setIncludeInactive(e.target.checked)}
+            onChange={(e) => updateIncludeInactive(e.target.checked)}
           />
           Show completed / dropped
         </label>
@@ -1132,7 +1229,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setProviderFilter('')}
+            onClick={() => updateProviderFilter('')}
           >
             Clear filter
           </button>

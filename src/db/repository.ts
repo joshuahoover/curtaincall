@@ -1,6 +1,8 @@
 import {
   AvailabilityWithProvider,
   DateConfidence,
+  DEFAULT_WATCHLIST_VIEW_PREFERENCES,
+  GroupByOption,
   MediaType,
   MISS_REMOVAL_THRESHOLD,
   MonetizationType,
@@ -9,6 +11,7 @@ import {
   ReviewStatus,
   SeasonRecord,
   SeasonStatus,
+  SortOption,
   SourceMentionRecord,
   SourceRecord,
   SourceType,
@@ -18,6 +21,7 @@ import {
   UpstreamProvider,
   WatchlistItemRecord,
   WatchlistState,
+  WatchlistViewPreferences,
 } from '../domain/types';
 
 export interface UpsertTitleInput {
@@ -1209,6 +1213,66 @@ export class Repository {
       rows.push({ mention, source, title, season, availability });
     }
     return rows;
+  }
+
+  // --- Watchlist View Preferences ---
+
+  async getWatchlistViewPreferences(): Promise<WatchlistViewPreferences> {
+    const row = await this.db
+      .prepare(
+        `SELECT group_by, sort_by, provider_filter, include_addons, include_inactive
+         FROM watchlist_view_preferences
+         WHERE id = 1`,
+      )
+      .first<{
+        group_by: GroupByOption;
+        sort_by: SortOption;
+        provider_filter: string;
+        include_addons: number;
+        include_inactive: number;
+      }>();
+
+    if (!row) {
+      return { ...DEFAULT_WATCHLIST_VIEW_PREFERENCES };
+    }
+
+    return {
+      groupBy: row.group_by,
+      sort: row.sort_by,
+      providerFilter: row.provider_filter,
+      includeAddons: row.include_addons === 1,
+      includeInactive: row.include_inactive === 1,
+    };
+  }
+
+  async saveWatchlistViewPreferences(
+    prefs: WatchlistViewPreferences,
+    nowIso: string,
+  ): Promise<WatchlistViewPreferences> {
+    await this.db
+      .prepare(
+        `INSERT INTO watchlist_view_preferences (
+           id, group_by, sort_by, provider_filter, include_addons, include_inactive, updated_at
+         ) VALUES (1, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           group_by = excluded.group_by,
+           sort_by = excluded.sort_by,
+           provider_filter = excluded.provider_filter,
+           include_addons = excluded.include_addons,
+           include_inactive = excluded.include_inactive,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        prefs.groupBy,
+        prefs.sort,
+        prefs.providerFilter,
+        prefs.includeAddons ? 1 : 0,
+        prefs.includeInactive ? 1 : 0,
+        nowIso,
+      )
+      .run();
+
+    return { ...prefs };
   }
 
   // --- Taste Preferences & Scoring Context ---
