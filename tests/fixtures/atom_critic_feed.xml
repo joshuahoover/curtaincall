@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>TV Critic Roundup</title>
+  <entry>
+    <id>tag:critic.example.com,2026:review-88</id>
+    <title>Why “Stranger Split” works despite the break</title>
+    <link rel="alternate" href="https://critic.example.com/reviews/stranger-split" />
+    <updated>2026-12-20T18:30:00Z</updated>
+    <summary>&lt;div&gt;Part 1 of &ldquo;Stranger Split&rdquo; delivers tense sci-fi &amp;amp; mystery.&lt;/div&gt;</summary>
+  </entry>
+</feed>

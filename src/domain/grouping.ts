@@ -1,0 +1,237 @@
+import {
+  EndDateBucket,
+  GroupByOption,
+  MonetizationType,
+  SortOption,
+  UNAVAILABLE_SERVICE_GROUP,
+  WatchlistGroup,
+  WatchlistItemView,
+} from './types';
+import { addDays } from './dates';
+
+export interface GroupingOptions {
+  groupBy: GroupByOption;
+  sort: SortOption;
+  includeAddons: boolean;
+  includeRentBuy: boolean;
+  todayNy: string;
+}
+
+const END_DATE_BUCKET_ORDER: EndDateBucket[] = [
+  'Ready Now (Complete)',
+  'Finishes Within 30 Days',
+  'Finishes in 31–90 Days',
+  'Later (90+ Days)',
+  'Hiatus / Split / TBD',
+];
+
+export function getQualifyingProviders(
+  item: WatchlistItemView,
+  includeAddons: boolean,
+  includeRentBuy: boolean,
+): Array<{ providerId: string; providerName: string; monetizationType: MonetizationType }> {
+  // Explicit provider override replaces all upstream rows and bypasses filters
+  if (item.providerOverrideId !== null && item.providerOverrideName !== null) {
+    return [
+      {
+        providerId: item.providerOverrideId,
+        providerName: item.providerOverrideName,
+        monetizationType: 'subscription_base',
+      },
+    ];
+  }
+
+  const allowed = new Set<MonetizationType>(['subscription_base', 'free_with_ads']);
+  if (includeAddons) allowed.add('add_on_channel');
+  if (includeRentBuy) allowed.add('rent_buy_excluded');
+
+  const seen = new Set<string>();
+  const out: Array<{
+    providerId: string;
+    providerName: string;
+    monetizationType: MonetizationType;
+  }> = [];
+
+  for (const avail of item.availability) {
+    if (avail.syncStatus === 'removed') continue;
+    if (!allowed.has(avail.monetizationType)) continue;
+    if (seen.has(avail.providerId)) continue;
+    seen.add(avail.providerId);
+    out.push({
+      providerId: avail.providerId,
+      providerName: avail.providerName,
+      monetizationType: avail.monetizationType,
+    });
+  }
+
+  return out;
+}
+
+export function classifyEndDateBucket(
+  item: WatchlistItemView,
+  includeAddons: boolean,
+  includeRentBuy: boolean,
+  todayNy: string,
+): EndDateBucket {
+  if (item.mediaType === 'movie') {
+    const qualifying = getQualifyingProviders(item, includeAddons, includeRentBuy);
+    return qualifying.length > 0 ? 'Ready Now (Complete)' : 'Hiatus / Split / TBD';
+  }
+
+  if (
+    item.dateConfidence === 'hiatus_tbd' ||
+    item.dateConfidence === 'split_part_pending' ||
+    item.finaleDate === null
+  ) {
+    return 'Hiatus / Split / TBD';
+  }
+
+  if (item.seasonStatus === 'complete' || item.finaleDate <= todayNy) {
+    return 'Ready Now (Complete)';
+  }
+
+  const plus30 = addDays(todayNy, 30);
+  if (item.finaleDate <= plus30) {
+    return 'Finishes Within 30 Days';
+  }
+
+  const plus90 = addDays(todayNy, 90);
+  if (item.finaleDate <= plus90) {
+    return 'Finishes in 31–90 Days';
+  }
+
+  return 'Later (90+ Days)';
+}
+
+function primaryServiceSortName(
+  item: WatchlistItemView,
+  includeAddons: boolean,
+  includeRentBuy: boolean,
+): string {
+  const qualifying = getQualifyingProviders(item, includeAddons, includeRentBuy);
+  if (qualifying.length === 0) return '\uffff'; // sort Unavailable last
+  return qualifying
+    .map((p) => p.providerName.toLowerCase())
+    .sort()[0]!;
+}
+
+export function sortItems(
+  items: WatchlistItemView[],
+  sort: SortOption,
+  includeAddons: boolean,
+  includeRentBuy: boolean,
+): WatchlistItemView[] {
+  return [...items].sort((a, b) => {
+    if (sort === 'score') {
+      if (b.score.score !== a.score.score) return b.score.score - a.score.score;
+      return a.name.localeCompare(b.name);
+    }
+
+    if (sort === 'end_date') {
+      const aDate = a.finaleDate;
+      const bDate = b.finaleDate;
+      if (aDate === null && bDate !== null) return 1;
+      if (aDate !== null && bDate === null) return -1;
+      if (aDate !== null && bDate !== null && aDate !== bDate) {
+        return aDate.localeCompare(bDate);
+      }
+      if (b.score.score !== a.score.score) return b.score.score - a.score.score;
+      return a.name.localeCompare(b.name);
+    }
+
+    // sort === 'service'
+    const aSvc = primaryServiceSortName(a, includeAddons, includeRentBuy);
+    const bSvc = primaryServiceSortName(b, includeAddons, includeRentBuy);
+    if (aSvc !== bSvc) return aSvc.localeCompare(bSvc);
+    if (b.score.score !== a.score.score) return b.score.score - a.score.score;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function groupByService(
+  items: WatchlistItemView[],
+  options: Omit<GroupingOptions, 'groupBy'>,
+): WatchlistGroup[] {
+  const map = new Map<string, { label: string; items: WatchlistItemView[] }>();
+
+  for (const item of items) {
+    const qualifying = getQualifyingProviders(
+      item,
+      options.includeAddons,
+      options.includeRentBuy,
+    );
+
+    if (qualifying.length === 0) {
+      const bucket = map.get(UNAVAILABLE_SERVICE_GROUP) ?? {
+        label: UNAVAILABLE_SERVICE_GROUP,
+        items: [],
+      };
+      bucket.items.push(item);
+      map.set(UNAVAILABLE_SERVICE_GROUP, bucket);
+      continue;
+    }
+
+    for (const provider of qualifying) {
+      const bucket = map.get(provider.providerId) ?? {
+        label: provider.providerName,
+        items: [],
+      };
+      bucket.items.push(item);
+      map.set(provider.providerId, bucket);
+    }
+  }
+
+  return [...map.entries()]
+    .sort(([aKey, aVal], [bKey, bVal]) => {
+      if (aKey === UNAVAILABLE_SERVICE_GROUP) return 1;
+      if (bKey === UNAVAILABLE_SERVICE_GROUP) return -1;
+      return aVal.label.localeCompare(bVal.label);
+    })
+    .map(([key, val]) => ({
+      key,
+      label: val.label,
+      items: sortItems(val.items, options.sort, options.includeAddons, options.includeRentBuy),
+    }));
+}
+
+export function groupByEndDate(
+  items: WatchlistItemView[],
+  options: Omit<GroupingOptions, 'groupBy'>,
+): WatchlistGroup[] {
+  const map = new Map<EndDateBucket, WatchlistItemView[]>();
+
+  for (const item of items) {
+    const bucket = classifyEndDateBucket(
+      item,
+      options.includeAddons,
+      options.includeRentBuy,
+      options.todayNy,
+    );
+    const arr = map.get(bucket) ?? [];
+    arr.push(item);
+    map.set(bucket, arr);
+  }
+
+  return END_DATE_BUCKET_ORDER.filter((b) => (map.get(b)?.length ?? 0) > 0).map(
+    (bucket) => ({
+      key: bucket,
+      label: bucket,
+      items: sortItems(
+        map.get(bucket)!,
+        options.sort,
+        options.includeAddons,
+        options.includeRentBuy,
+      ),
+    }),
+  );
+}
+
+export function groupWatchlistItems(
+  items: WatchlistItemView[],
+  options: GroupingOptions,
+): WatchlistGroup[] {
+  if (options.groupBy === 'service') {
+    return groupByService(items, options);
+  }
+  return groupByEndDate(items, options);
+}

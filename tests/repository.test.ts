@@ -1,0 +1,208 @@
+import { env } from 'cloudflare:test';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { Repository } from '../src/db/repository';
+
+async function clearMutableTables() {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_items'),
+    env.DB.prepare('DELETE FROM availability'),
+    env.DB.prepare('DELETE FROM seasons'),
+    env.DB.prepare('DELETE FROM titles'),
+    env.DB.prepare('DELETE FROM sources'),
+    env.DB.prepare('DELETE FROM taste_preferences'),
+  ]);
+}
+
+describe('Repository (Miniflare D1)', () => {
+  beforeEach(async () => {
+    await clearMutableTables();
+  });
+
+  it('seeds all 17 US providers and enforces COALESCE uniqueness for movie availability', async () => {
+    const repo = new Repository(env.DB);
+    const providers = await repo.listProviders();
+    expect(providers.length).toBeGreaterThanOrEqual(17);
+    expect(providers.some((p) => p.id === 'netflix' && p.is_addon === 0)).toBe(true);
+    expect(providers.some((p) => p.id === 'starz_amazon' && p.is_addon === 1)).toBe(true);
+
+    const movie = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 693134,
+      name: 'Dune: Part Two',
+      releaseYear: 2024,
+      releaseDate: '2024-02-27',
+      overviewShort: null,
+      genres: ['Science Fiction'],
+      voteAverage: 8.2,
+      voteCount: 5100,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    await repo.syncAvailabilityOk(
+      movie.id,
+      null,
+      [
+        {
+          tmdbProviderId: 1899,
+          name: 'Max',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'movie',
+        },
+      ],
+      '2026-12-26T00:00:00Z',
+    );
+    // Syncing same movie provider again updates in place without violating idx_availability_unique
+    await repo.syncAvailabilityOk(
+      movie.id,
+      null,
+      [
+        {
+          tmdbProviderId: 1899,
+          name: 'Max',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'movie',
+        },
+      ],
+      '2026-12-26T06:00:00Z',
+    );
+
+    const rows = await repo.listAvailabilityForTarget(movie.id, null);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.provider_id).toBe('max');
+  });
+
+  it('handles service-switch omissions via miss_count=3 and preserves rows on stale error', async () => {
+    const repo = new Repository(env.DB);
+    const title = await repo.upsertTitle({
+      mediaType: 'series',
+      tmdbId: 1001,
+      name: 'Moving Show',
+      releaseYear: 2025,
+      releaseDate: '2025-01-01',
+      overviewShort: null,
+      genres: ['Drama'],
+      voteAverage: 8.0,
+      voteCount: 300,
+      nowIso: '2026-12-20T00:00:00Z',
+    });
+    const { season } = await repo.upsertSeason({
+      titleId: title.id,
+      seasonNumber: 1,
+      episodeCount: 8,
+      premiereDate: '2026-10-01',
+      finaleDate: '2026-11-19',
+      dateConfidence: 'confirmed',
+      partSummary: null,
+      status: 'complete',
+      lastCheckedAt: '2026-12-20T00:00:00Z',
+      nextCheckAt: '2026-12-27T00:00:00Z',
+    });
+
+    // Initially on Netflix
+    await repo.syncAvailabilityOk(
+      title.id,
+      season.id,
+      [
+        {
+          tmdbProviderId: 8,
+          name: 'Netflix',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+        },
+      ],
+      '2026-12-20T00:00:00Z',
+    );
+
+    // Transient error marks stale without incrementing miss_count
+    await repo.markAvailabilityStale(title.id, season.id);
+    let rows = await repo.listAvailabilityForTarget(title.id, season.id);
+    expect(rows[0]?.sync_status).toBe('stale');
+    expect(rows[0]?.miss_count).toBe(0);
+
+    // Switches to Hulu: 3 consecutive healthy responses omitting Netflix remove Netflix
+    for (let i = 1; i <= 3; i++) {
+      await repo.syncAvailabilityOk(
+        title.id,
+        season.id,
+        [
+          {
+            tmdbProviderId: 15,
+            name: 'Hulu',
+            monetizationType: 'subscription_base',
+            availabilityScope: 'season',
+          },
+        ],
+        `2026-12-2${i}T00:00:00Z`,
+      );
+    }
+
+    rows = await repo.listAvailabilityForTarget(title.id, season.id);
+    const netflix = rows.find((r) => r.provider_id === 'netflix');
+    const hulu = rows.find((r) => r.provider_id === 'hulu');
+    expect(netflix?.miss_count).toBe(3);
+    expect(netflix?.sync_status).toBe('removed');
+    expect(hulu?.sync_status).toBe('ok');
+    expect(hulu?.miss_count).toBe(0);
+  });
+
+  it('enforces ON DELETE CASCADE when deleting a source and reactivates dismissed watchlist items', async () => {
+    const repo = new Repository(env.DB);
+    const title = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 2002,
+      name: 'Cascade Film',
+      releaseYear: 2026,
+      releaseDate: '2026-06-01',
+      overviewShort: null,
+      genres: ['Comedy'],
+      voteAverage: 7.5,
+      voteCount: 120,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    const source = await repo.createSource({
+      name: 'Test Feed',
+      feedUrl: 'https://feeds.example.com/test.xml',
+      sourceType: 'podcast',
+      trustWeight: 12,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    await repo.insertSourceMentionIfNew({
+      sourceId: source.id,
+      titleId: title.id,
+      seasonId: null,
+      itemGuid: 'g1',
+      itemUrl: 'https://feeds.example.com/ep1',
+      itemTitle: 'Ep 1',
+      shortAttribution: 'Talked about Cascade Film',
+      publishedAt: '2026-12-26T00:00:00Z',
+    });
+
+    expect((await repo.listInboxJoined('pending')).length).toBe(1);
+    await repo.deleteSource(source.id);
+    expect((await repo.listInboxJoined('pending')).length).toBe(0);
+
+    // Dismissed -> Queued reactivation
+    const added = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: 'initial',
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+    expect(added.status).toBe('created');
+    await repo.updateWatchlistItem(added.item.id, {
+      state: 'dismissed',
+      nowIso: '2026-12-26T01:00:00Z',
+    });
+    const reactivated = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: 're-added',
+      nowIso: '2026-12-26T02:00:00Z',
+    });
+    expect(reactivated.status).toBe('reactivated');
+    expect(reactivated.item.state).toBe('queued');
+  });
+});

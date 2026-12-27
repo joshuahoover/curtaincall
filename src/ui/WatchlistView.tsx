@@ -1,0 +1,334 @@
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  DateConfidence,
+  GroupByOption,
+  SortOption,
+  WatchlistGroup,
+  WatchlistItemView,
+  WatchlistState,
+} from '../domain/types';
+import { api, ProviderDto } from './api';
+
+interface WatchlistViewProps {
+  refreshSignal: number;
+  onOpenQuickAdd: () => void;
+}
+
+function formatConfidenceLabel(conf: DateConfidence | null): string {
+  switch (conf) {
+    case 'confirmed':
+      return 'Confirmed';
+    case 'estimated':
+      return 'Estimated';
+    case 'all_at_once_drop':
+      return 'All-at-once drop';
+    case 'split_part_pending':
+      return 'Split season';
+    case 'hiatus_tbd':
+      return 'Hiatus / TBD';
+    default:
+      return '';
+  }
+}
+
+function confidenceBadgeClass(conf: DateConfidence | null): string {
+  if (conf === 'confirmed' || conf === 'all_at_once_drop') return 'badge badge-ok';
+  if (conf === 'estimated' || conf === 'split_part_pending') return 'badge badge-warn';
+  return 'badge';
+}
+
+function formatShortDate(iso: string | null): string {
+  if (!iso) return '—';
+  return iso.slice(0, 10);
+}
+
+export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
+  const [groupBy, setGroupBy] = useState<GroupByOption>('service');
+  const [sort, setSort] = useState<SortOption>('score');
+  const [includeAddons, setIncludeAddons] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(false);
+
+  const [groups, setGroups] = useState<WatchlistGroup[]>([]);
+  const [providers, setProviders] = useState<ProviderDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [wlRes, provRes] = await Promise.all([
+        api.getWatchlist({ groupBy, sort, includeAddons, includeInactive }),
+        api.getProviders(),
+      ]);
+      setGroups(wlRes.groups);
+      setProviders(provRes.providers);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load watchlist');
+    } finally {
+      setLoading(false);
+    }
+  }, [groupBy, sort, includeAddons, includeInactive]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData, refreshSignal]);
+
+  const handlePatch = async (
+    item: WatchlistItemView,
+    patch: {
+      state?: WatchlistState;
+      user_rating?: number | null;
+      provider_override_id?: string | null;
+    },
+  ) => {
+    setBusyId(item.id);
+    setError(null);
+    try {
+      await api.updateWatchlistItem(item.id, patch);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Update failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      await api.deleteWatchlistItem(id);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section aria-label="Watchlist">
+      <div className="toolbar">
+        <div className="control-group">
+          <label htmlFor="wl-groupby">Group by</label>
+          <select
+            id="wl-groupby"
+            value={groupBy}
+            onChange={(e) => setGroupBy(e.target.value as GroupByOption)}
+          >
+            <option value="service">US Streaming Service</option>
+            <option value="end_date">Season Completion Date</option>
+          </select>
+        </div>
+
+        <div className="control-group">
+          <label htmlFor="wl-sort">Sort by</label>
+          <select
+            id="wl-sort"
+            value={sort}
+            onChange={(e) => setSort(e.target.value as SortOption)}
+          >
+            <option value="score">Recommendation Score</option>
+            <option value="end_date">Season Completion Date</option>
+            <option value="service">Service Name</option>
+          </select>
+        </div>
+
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={includeAddons}
+            onChange={(e) => setIncludeAddons(e.target.checked)}
+          />
+          Include add-on channels
+        </label>
+
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={includeInactive}
+            onChange={(e) => setIncludeInactive(e.target.checked)}
+          />
+          Show completed / dropped
+        </label>
+      </div>
+
+      {error && (
+        <div className="status-banner error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <p className="card-meta">Loading watchlist…</p>
+      ) : groups.length === 0 ? (
+        <div className="empty-state">
+          <h3>Your watchlist is empty</h3>
+          <p>Quick-add a series or movie, or configure RSS sources in Settings to populate your Inbox.</p>
+          <button type="button" className="btn btn-primary" onClick={onOpenQuickAdd}>
+            + Quick Add Title
+          </button>
+        </div>
+      ) : (
+        groups.map((group) => (
+          <div className="group-section" key={group.key}>
+            <div className="group-header">
+              <h2>{group.label}</h2>
+              <span className="group-count">
+                {group.items.length} {group.items.length === 1 ? 'title' : 'titles'}
+              </span>
+            </div>
+
+            <div className="card-grid">
+              {group.items.map((item) => {
+                const activeAvail = item.availability.filter((a) => a.syncStatus !== 'removed');
+                const hasSeriesFallback = activeAvail.some(
+                  (a) => a.availabilityScope === 'series_fallback',
+                );
+                const isBusy = busyId === item.id;
+
+                return (
+                  <article className="card" key={`${group.key}-${item.id}`}>
+                    <div className="card-top">
+                      <div>
+                        <h3 className="card-title">{item.name}</h3>
+                        <div className="card-subtitle">
+                          {item.mediaType === 'series'
+                            ? `Series${item.seasonNumber ? ` · Season ${item.seasonNumber}` : ''}`
+                            : 'Movie'}
+                          {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                        </div>
+                      </div>
+                      <span className="score-pill" title="Deterministic fit score (0–100)">
+                        {item.score.score}
+                      </span>
+                    </div>
+
+                    <div className="badge-row">
+                      {item.mediaType === 'series' && item.dateConfidence && (
+                        <span className={confidenceBadgeClass(item.dateConfidence)}>
+                          {formatConfidenceLabel(item.dateConfidence)}
+                          {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
+                        </span>
+                      )}
+                      {item.partSummary && (
+                        <span className="badge badge-warn">{item.partSummary}</span>
+                      )}
+                      {item.providerOverrideName ? (
+                        <span className="badge badge-info">
+                          Override: {item.providerOverrideName}
+                        </span>
+                      ) : (
+                        activeAvail.map((a) => (
+                          <span
+                            key={`${a.providerId}-${a.monetizationType}`}
+                            className={
+                              a.monetizationType === 'add_on_channel'
+                                ? 'badge badge-warn'
+                                : 'badge badge-info'
+                            }
+                          >
+                            {a.providerName}
+                            {a.monetizationType === 'add_on_channel' ? ' (Add-on)' : ''}
+                            {a.monetizationType === 'free_with_ads' ? ' (Free)' : ''}
+                          </span>
+                        ))
+                      )}
+                      {hasSeriesFallback && !item.providerOverrideName && (
+                        <span className="badge" title="TMDB lacked season-level provider data">
+                          Series-level availability
+                        </span>
+                      )}
+                    </div>
+
+                    {item.notes && <div className="card-meta">Note: {item.notes}</div>}
+
+                    <div className="card-meta">
+                      Checked: {formatShortDate(item.lastCheckedAt)}
+                      {item.lastChangedAt ? ` · Changed: ${formatShortDate(item.lastChangedAt)}` : ''}
+                    </div>
+
+                    <details className="score-details">
+                      <summary>Score breakdown ({item.score.modelVersion})</summary>
+                      <ul>
+                        {item.score.reasons.map((r, idx) => (
+                          <li key={idx}>
+                            <strong>{r.delta >= 0 ? `+${r.delta}` : r.delta}</strong>: {r.detail}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+
+                    <div className="card-controls">
+                      <select
+                        aria-label={`State for ${item.name}`}
+                        disabled={isBusy}
+                        value={item.state}
+                        onChange={(e) =>
+                          void handlePatch(item, { state: e.target.value as WatchlistState })
+                        }
+                      >
+                        <option value="queued">Queued</option>
+                        <option value="watching">Watching</option>
+                        <option value="completed">Completed</option>
+                        <option value="dropped">Dropped</option>
+                        <option value="dismissed">Dismissed</option>
+                      </select>
+
+                      <select
+                        aria-label={`Rating for ${item.name}`}
+                        disabled={isBusy}
+                        value={item.userRating ?? ''}
+                        onChange={(e) =>
+                          void handlePatch(item, {
+                            user_rating: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                      >
+                        <option value="">No rating</option>
+                        <option value="5">★★★★★ (5)</option>
+                        <option value="4">★★★★ (4)</option>
+                        <option value="3">★★★ (3)</option>
+                        <option value="2">★★ (2)</option>
+                        <option value="1">★ (1)</option>
+                      </select>
+
+                      <select
+                        aria-label={`Provider override for ${item.name}`}
+                        disabled={isBusy}
+                        value={item.providerOverrideId ?? ''}
+                        onChange={(e) =>
+                          void handlePatch(item, {
+                            provider_override_id: e.target.value || null,
+                          })
+                        }
+                      >
+                        <option value="">Auto provider</option>
+                        {providers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.canonicalName}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={isBusy}
+                        onClick={() => void handleDelete(item.id)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        ))
+      )}
+    </section>
+  );
+}

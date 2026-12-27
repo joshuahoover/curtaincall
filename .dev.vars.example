@@ -1,0 +1,6 @@
+# Local development environment variables for Wrangler (copy to .dev.vars)
+TMDB_READ_TOKEN=your_tmdb_v4_read_access_token_here
+CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+CF_ACCESS_AUD=your_cloudflare_access_aud_tag
+# Local-only bypass (strictly enforced to localhost / 127.0.0.1 in src/api/auth.ts)
+ALLOW_LOCAL_DEV_AUTH=true

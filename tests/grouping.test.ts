@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyEndDateBucket,
+  groupWatchlistItems,
+} from '../src/domain/grouping';
+import {
+  UNAVAILABLE_SERVICE_GROUP,
+  WatchlistItemView,
+} from '../src/domain/types';
+
+function makeItem(overrides: Partial<WatchlistItemView>): WatchlistItemView {
+  return {
+    id: 'w-1',
+    titleId: 't-1',
+    tmdbId: 1,
+    mediaType: 'series',
+    name: 'Default Show',
+    releaseYear: 2026,
+    releaseDate: '2026-12-01',
+    overviewShort: null,
+    genres: ['Drama'],
+    voteAverage: 8.0,
+    voteCount: 100,
+    state: 'queued',
+    userRating: null,
+    providerOverrideId: null,
+    providerOverrideName: null,
+    notes: null,
+    seasonId: 's-1',
+    seasonNumber: 1,
+    episodeCount: 8,
+    premiereDate: '2026-12-01',
+    finaleDate: '2026-12-20',
+    dateConfidence: 'confirmed',
+    partSummary: null,
+    seasonStatus: 'complete',
+    lastCheckedAt: '2026-12-26T00:00:00Z',
+    lastChangedAt: null,
+    availability: [
+      {
+        providerId: 'netflix',
+        providerName: 'Netflix',
+        monetizationType: 'subscription_base',
+        availabilityScope: 'season',
+        syncStatus: 'ok',
+        lastVerifiedAt: '2026-12-26T00:00:00Z',
+      },
+    ],
+    score: { score: 75, reasons: [], modelVersion: 'v1-det' },
+    addedAt: '2026-12-20T00:00:00Z',
+    updatedAt: '2026-12-20T00:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('groupWatchlistItems (by service)', () => {
+  it('places multi-provider titles in each qualifying group and puts unavailable items last', () => {
+    const multi = makeItem({
+      id: 'w-multi',
+      name: 'Dual Stream',
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'disney_plus',
+          providerName: 'Disney+',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const addonOnly = makeItem({
+      id: 'w-addon',
+      name: 'Starz Exclusive',
+      availability: [
+        {
+          providerId: 'starz_amazon',
+          providerName: 'Starz (Prime Channel)',
+          monetizationType: 'add_on_channel',
+          availabilityScope: 'series_fallback',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+
+    const groupsNoAddons = groupWatchlistItems([multi, addonOnly], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(groupsNoAddons.map((g) => g.label)).toEqual([
+      'Disney+',
+      'Hulu',
+      UNAVAILABLE_SERVICE_GROUP,
+    ]);
+
+    const groupsWithAddons = groupWatchlistItems([multi, addonOnly], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: true,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+    expect(groupsWithAddons.map((g) => g.label)).toEqual([
+      'Disney+',
+      'Hulu',
+      'Starz (Prime Channel)',
+    ]);
+  });
+
+  it('honors providerOverrideId exclusively and bypasses includeAddons filter', () => {
+    const overridden = makeItem({
+      id: 'w-ovr',
+      providerOverrideId: 'starz_amazon',
+      providerOverrideName: 'Starz (Prime Channel)',
+    });
+    const groups = groupWatchlistItems([overridden], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.label).toBe('Starz (Prime Channel)');
+  });
+});
+
+describe('classifyEndDateBucket & end_date grouping', () => {
+  const today = '2026-12-26';
+
+  it('routes rolling date horizons without calendar boundary gaps', () => {
+    // Jan 5 is next calendar month, only 10 days after Dec 26 -> Finishes Within 30 Days
+    const jan5 = makeItem({
+      seasonStatus: 'airing',
+      finaleDate: '2027-01-05',
+      dateConfidence: 'confirmed',
+    });
+    expect(classifyEndDateBucket(jan5, false, false, today)).toBe(
+      'Finishes Within 30 Days',
+    );
+
+    const feb15 = makeItem({
+      seasonStatus: 'airing',
+      finaleDate: '2027-02-15',
+      dateConfidence: 'confirmed',
+    });
+    expect(classifyEndDateBucket(feb15, false, false, today)).toBe(
+      'Finishes in 31–90 Days',
+    );
+
+    const may1 = makeItem({
+      seasonStatus: 'upcoming',
+      finaleDate: '2027-05-01',
+      dateConfidence: 'estimated',
+    });
+    expect(classifyEndDateBucket(may1, false, false, today)).toBe('Later (90+ Days)');
+  });
+
+  it('places split_part_pending in Hiatus / Split / TBD even with future Part 2 date', () => {
+    const split = makeItem({
+      seasonStatus: 'airing',
+      finaleDate: '2027-01-10',
+      dateConfidence: 'split_part_pending',
+      partSummary: 'Part 1 ready / Part 2 ends 2027-01-10',
+    });
+    expect(classifyEndDateBucket(split, false, false, today)).toBe(
+      'Hiatus / Split / TBD',
+    );
+  });
+
+  it('buckets streaming movies into Ready Now and non-streaming movies into Hiatus / Split / TBD', () => {
+    const streamingMovie = makeItem({
+      mediaType: 'movie',
+      seasonId: null,
+      finaleDate: null,
+      dateConfidence: null,
+      seasonStatus: null,
+    });
+    expect(classifyEndDateBucket(streamingMovie, false, false, today)).toBe(
+      'Ready Now (Complete)',
+    );
+
+    const rentOnlyMovie = makeItem({
+      mediaType: 'movie',
+      seasonId: null,
+      finaleDate: null,
+      dateConfidence: null,
+      seasonStatus: null,
+      availability: [
+        {
+          providerId: 'tmdb:10',
+          providerName: 'Amazon Video',
+          monetizationType: 'rent_buy_excluded',
+          availabilityScope: 'movie',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    expect(classifyEndDateBucket(rentOnlyMovie, false, false, today)).toBe(
+      'Hiatus / Split / TBD',
+    );
+  });
+});

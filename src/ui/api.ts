@@ -1,0 +1,201 @@
+import type {
+  GroupByOption,
+  InboxItem,
+  MediaType,
+  ReviewStatus,
+  SearchResult,
+  SortOption,
+  SourceRecord,
+  SourceType,
+  TitlePreview,
+  WatchlistGroup,
+  WatchlistState,
+} from '../domain/types';
+
+export interface ProviderDto {
+  id: string;
+  tmdbProviderId: number | null;
+  canonicalName: string;
+  isAddon: boolean;
+}
+
+export interface PreferencesResponse {
+  seedTitles: Array<{
+    id: string;
+    titleId: string;
+    name: string;
+    mediaType: MediaType;
+    genres: string[];
+  }>;
+  genreLikes: Array<{ id: string; value: string }>;
+  genreAvoids: Array<{ id: string; value: string }>;
+  canonicalGenres: string[];
+}
+
+export interface RefreshStatsResponse {
+  feedsPolled: number;
+  mentionsCreated: number;
+  mediaRefreshed: number;
+  subrequestsUsed: number;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const msg =
+      typeof data.error === 'string' ? data.error : `Request failed (HTTP ${res.status})`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export const api = {
+  getProviders(): Promise<{ providers: ProviderDto[] }> {
+    return requestJson('/api/providers');
+  },
+
+  getWatchlist(params: {
+    groupBy: GroupByOption;
+    sort: SortOption;
+    includeAddons: boolean;
+    includeInactive: boolean;
+  }): Promise<{ groups: WatchlistGroup[] }> {
+    const q = new URLSearchParams({
+      groupBy: params.groupBy,
+      sort: params.sort,
+      includeAddons: String(params.includeAddons),
+      includeInactive: String(params.includeInactive),
+    });
+    return requestJson(`/api/watchlist?${q.toString()}`);
+  },
+
+  searchTitles(query: string): Promise<{ results: SearchResult[] }> {
+    return requestJson(`/api/titles/search?q=${encodeURIComponent(query)}`);
+  },
+
+  previewTitle(
+    mediaType: MediaType,
+    tmdbId: number,
+  ): Promise<{ preview: TitlePreview }> {
+    return requestJson(`/api/titles/${mediaType}/${tmdbId}/preview`);
+  },
+
+  addToWatchlist(body: {
+    tmdb_id: number;
+    media_type: MediaType;
+    notes?: string;
+  }): Promise<{ item: { id: string } }> {
+    return requestJson('/api/watchlist', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateWatchlistItem(
+    id: string,
+    patch: {
+      state?: WatchlistState;
+      user_rating?: number | null;
+      notes?: string | null;
+      provider_override_id?: string | null;
+    },
+  ): Promise<{ item: { id: string } }> {
+    return requestJson(`/api/watchlist/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteWatchlistItem(id: string): Promise<void> {
+    return requestJson(`/api/watchlist/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getInbox(status: ReviewStatus = 'pending'): Promise<{ items: InboxItem[] }> {
+    return requestJson(`/api/inbox?status=${encodeURIComponent(status)}`);
+  },
+
+  decideInbox(
+    id: string,
+    decision: 'approved' | 'dismissed',
+  ): Promise<{ mention: { id: string } }> {
+    return requestJson(`/api/inbox/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    });
+  },
+
+  getSources(): Promise<{ sources: SourceRecord[] }> {
+    return requestJson('/api/sources');
+  },
+
+  createSource(body: {
+    name: string;
+    feed_url: string;
+    source_type: SourceType;
+    trust_weight: number;
+  }): Promise<{ source: SourceRecord }> {
+    return requestJson('/api/sources', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateSource(
+    id: string,
+    patch: { name?: string; trust_weight?: number; enabled?: boolean },
+  ): Promise<{ source: SourceRecord }> {
+    return requestJson(`/api/sources/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteSource(id: string): Promise<void> {
+    return requestJson(`/api/sources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getPreferences(): Promise<PreferencesResponse> {
+    return requestJson('/api/preferences');
+  },
+
+  addGenrePreference(
+    pref_type: 'genre_like' | 'genre_avoid',
+    value: string,
+  ): Promise<unknown> {
+    return requestJson('/api/preferences', {
+      method: 'POST',
+      body: JSON.stringify({ pref_type, value }),
+    });
+  },
+
+  addSeedTitlePreference(tmdb_id: number, media_type: MediaType): Promise<unknown> {
+    return requestJson('/api/preferences', {
+      method: 'POST',
+      body: JSON.stringify({ pref_type: 'seed_title', tmdb_id, media_type }),
+    });
+  },
+
+  deletePreference(id: string): Promise<void> {
+    return requestJson(`/api/preferences/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  triggerRefresh(): Promise<RefreshStatsResponse> {
+    return requestJson('/api/admin/refresh', { method: 'POST' });
+  },
+};

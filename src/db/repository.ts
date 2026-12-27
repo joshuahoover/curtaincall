@@ -1,0 +1,1010 @@
+import {
+  AvailabilityWithProvider,
+  DateConfidence,
+  MediaType,
+  MISS_REMOVAL_THRESHOLD,
+  MonetizationType,
+  PrefType,
+  ProviderRecord,
+  ReviewStatus,
+  SeasonRecord,
+  SeasonStatus,
+  SourceMentionRecord,
+  SourceRecord,
+  SourceType,
+  SyncStatus,
+  TastePreferenceRecord,
+  TitleRecord,
+  UpstreamProvider,
+  WatchlistItemRecord,
+  WatchlistState,
+} from '../domain/types';
+
+export interface UpsertTitleInput {
+  mediaType: MediaType;
+  tmdbId: number;
+  name: string;
+  releaseYear: number | null;
+  releaseDate: string | null;
+  overviewShort: string | null;
+  genres: string[];
+  voteAverage: number | null;
+  voteCount: number | null;
+  syncStatus?: SyncStatus;
+  lastCheckedAt?: string | null;
+  lastChangedAt?: string | null;
+  nextCheckAt?: string | null;
+  nowIso: string;
+}
+
+export interface UpsertSeasonInput {
+  titleId: string;
+  seasonNumber: number;
+  episodeCount: number | null;
+  premiereDate: string | null;
+  finaleDate: string | null;
+  dateConfidence: DateConfidence;
+  partSummary: string | null;
+  status: SeasonStatus;
+  syncStatus?: SyncStatus;
+  lastCheckedAt: string;
+  nextCheckAt: string;
+}
+
+export interface UpsertSourceMentionInput {
+  sourceId: string;
+  titleId: string;
+  seasonId: string | null;
+  itemGuid: string;
+  itemUrl: string;
+  itemTitle: string;
+  shortAttribution: string;
+  publishedAt: string | null;
+}
+
+export interface WatchlistJoinedRow {
+  watchlist: WatchlistItemRecord;
+  title: TitleRecord;
+  season: SeasonRecord | null;
+  availability: AvailabilityWithProvider[];
+  providerOverrideName: string | null;
+}
+
+export interface InboxJoinedRow {
+  mention: SourceMentionRecord;
+  source: SourceRecord;
+  title: TitleRecord;
+  season: SeasonRecord | null;
+  availability: AvailabilityWithProvider[];
+}
+
+export interface TitleSourceTrustRow {
+  title_id: string;
+  source_name: string;
+  trust_weight: number;
+}
+
+const ADDON_NAME_REGEX = /(Amazon|Apple TV|Roku) Channel$/i;
+
+export class Repository {
+  constructor(private readonly db: D1Database) {}
+
+  // --- Providers ---
+
+  async listProviders(): Promise<ProviderRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers ORDER BY canonical_name ASC')
+      .all<ProviderRecord>();
+    return results;
+  }
+
+  async ensureProvider(tmdbProviderId: number, providerName: string): Promise<ProviderRecord> {
+    const existing = await this.db
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE tmdb_provider_id = ?')
+      .bind(tmdbProviderId)
+      .first<ProviderRecord>();
+    if (existing) {
+      return existing;
+    }
+
+    const id = `tmdb:${tmdbProviderId}`;
+    const isAddon = ADDON_NAME_REGEX.test(providerName.trim()) ? 1 : 0;
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO providers (id, tmdb_provider_id, canonical_name, is_addon)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(id, tmdbProviderId, providerName.trim(), isAddon)
+      .run();
+
+    const inserted = await this.db
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE tmdb_provider_id = ?')
+      .bind(tmdbProviderId)
+      .first<ProviderRecord>();
+    if (!inserted) {
+      throw new Error(`Failed to upsert provider ${tmdbProviderId}`);
+    }
+    return inserted;
+  }
+
+  async getProviderById(id: string): Promise<ProviderRecord | null> {
+    return this.db
+      .prepare('SELECT id, tmdb_provider_id, canonical_name, is_addon FROM providers WHERE id = ?')
+      .bind(id)
+      .first<ProviderRecord>();
+  }
+
+  // --- Titles ---
+
+  async getTitleById(id: string): Promise<TitleRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM titles WHERE id = ?')
+      .bind(id)
+      .first<TitleRecord>();
+  }
+
+  async getTitleByTmdb(mediaType: MediaType, tmdbId: number): Promise<TitleRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM titles WHERE media_type = ? AND tmdb_id = ?')
+      .bind(mediaType, tmdbId)
+      .first<TitleRecord>();
+  }
+
+  async listAllTitles(): Promise<TitleRecord[]> {
+    const { results } = await this.db.prepare('SELECT * FROM titles').all<TitleRecord>();
+    return results;
+  }
+
+  async upsertTitle(input: UpsertTitleInput): Promise<TitleRecord> {
+    const existing = await this.getTitleByTmdb(input.mediaType, input.tmdbId);
+    const genresJson = JSON.stringify(input.genres);
+    if (existing) {
+      const changed =
+        existing.name !== input.name ||
+        existing.release_date !== input.releaseDate ||
+        existing.genres_json !== genresJson;
+      const lastChangedAt =
+        input.lastChangedAt ?? (changed ? input.nowIso : existing.last_changed_at);
+
+      await this.db
+        .prepare(
+          `UPDATE titles
+           SET name = ?, release_year = ?, release_date = ?, overview_short = ?,
+               genres_json = ?, vote_average = ?, vote_count = ?,
+               sync_status = COALESCE(?, sync_status),
+               last_checked_at = COALESCE(?, last_checked_at),
+               last_changed_at = ?,
+               next_check_at = COALESCE(?, next_check_at)
+           WHERE id = ?`,
+        )
+        .bind(
+          input.name,
+          input.releaseYear,
+          input.releaseDate,
+          input.overviewShort,
+          genresJson,
+          input.voteAverage,
+          input.voteCount,
+          input.syncStatus ?? null,
+          input.lastCheckedAt ?? null,
+          lastChangedAt,
+          input.nextCheckAt ?? null,
+          existing.id,
+        )
+        .run();
+
+      return (await this.getTitleById(existing.id))!;
+    }
+
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO titles (
+           id, media_type, tmdb_id, name, release_year, release_date,
+           overview_short, genres_json, vote_average, vote_count,
+           sync_status, last_checked_at, last_changed_at, next_check_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        input.mediaType,
+        input.tmdbId,
+        input.name,
+        input.releaseYear,
+        input.releaseDate,
+        input.overviewShort,
+        genresJson,
+        input.voteAverage,
+        input.voteCount,
+        input.syncStatus ?? 'ok',
+        input.lastCheckedAt ?? input.nowIso,
+        input.lastChangedAt ?? null,
+        input.nextCheckAt ?? null,
+        input.nowIso,
+      )
+      .run();
+
+    return (await this.getTitleById(id))!;
+  }
+
+  async markTitleStale(titleId: string, nextCheckAt: string): Promise<void> {
+    await this.db
+      .prepare(`UPDATE titles SET sync_status = 'stale', next_check_at = ? WHERE id = ?`)
+      .bind(nextCheckAt, titleId)
+      .run();
+  }
+
+  // --- Seasons ---
+
+  async getSeasonById(id: string): Promise<SeasonRecord | null> {
+    return this.db.prepare('SELECT * FROM seasons WHERE id = ?').bind(id).first<SeasonRecord>();
+  }
+
+  async getLatestSeasonForTitle(titleId: string): Promise<SeasonRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM seasons WHERE title_id = ? ORDER BY season_number DESC LIMIT 1')
+      .bind(titleId)
+      .first<SeasonRecord>();
+  }
+
+  async upsertSeason(input: UpsertSeasonInput): Promise<{ season: SeasonRecord; changed: boolean }> {
+    const existing = await this.db
+      .prepare('SELECT * FROM seasons WHERE title_id = ? AND season_number = ?')
+      .bind(input.titleId, input.seasonNumber)
+      .first<SeasonRecord>();
+
+    if (existing) {
+      const changed =
+        existing.episode_count !== input.episodeCount ||
+        existing.premiere_date !== input.premiereDate ||
+        existing.finale_date !== input.finaleDate ||
+        existing.date_confidence !== input.dateConfidence ||
+        existing.part_summary !== input.partSummary ||
+        existing.status !== input.status;
+      const lastChangedAt = changed ? input.lastCheckedAt : existing.last_changed_at;
+
+      await this.db
+        .prepare(
+          `UPDATE seasons
+           SET episode_count = ?, premiere_date = ?, finale_date = ?,
+               date_confidence = ?, part_summary = ?, status = ?,
+               sync_status = ?, last_checked_at = ?, last_changed_at = ?, next_check_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          input.episodeCount,
+          input.premiereDate,
+          input.finaleDate,
+          input.dateConfidence,
+          input.partSummary,
+          input.status,
+          input.syncStatus ?? 'ok',
+          input.lastCheckedAt,
+          lastChangedAt,
+          input.nextCheckAt,
+          existing.id,
+        )
+        .run();
+
+      return { season: (await this.getSeasonById(existing.id))!, changed };
+    }
+
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO seasons (
+           id, title_id, season_number, episode_count, premiere_date, finale_date,
+           date_confidence, part_summary, status, sync_status,
+           last_checked_at, last_changed_at, next_check_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .bind(
+        id,
+        input.titleId,
+        input.seasonNumber,
+        input.episodeCount,
+        input.premiereDate,
+        input.finaleDate,
+        input.dateConfidence,
+        input.partSummary,
+        input.status,
+        input.syncStatus ?? 'ok',
+        input.lastCheckedAt,
+        input.nextCheckAt,
+      )
+      .run();
+
+    return { season: (await this.getSeasonById(id))!, changed: true };
+  }
+
+  async markSeasonStale(seasonId: string, nextCheckAt: string): Promise<void> {
+    await this.db
+      .prepare(`UPDATE seasons SET sync_status = 'stale', next_check_at = ? WHERE id = ?`)
+      .bind(nextCheckAt, seasonId)
+      .run();
+  }
+
+  // --- Availability Sync & Debouncing ---
+
+  async listAvailabilityForTarget(
+    titleId: string,
+    seasonId: string | null,
+  ): Promise<AvailabilityWithProvider[]> {
+    const query =
+      seasonId === null
+        ? `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+           FROM availability a
+           JOIN providers p ON p.id = a.provider_id
+           WHERE a.title_id = ? AND a.season_id IS NULL AND a.region = 'US'`
+        : `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+           FROM availability a
+           JOIN providers p ON p.id = a.provider_id
+           WHERE a.title_id = ? AND a.season_id = ? AND a.region = 'US'`;
+
+    const stmt =
+      seasonId === null
+        ? this.db.prepare(query).bind(titleId)
+        : this.db.prepare(query).bind(titleId, seasonId);
+
+    const { results } = await stmt.all<
+      AvailabilityWithProvider & { provider_is_addon_int: number }
+    >();
+
+    return results.map((row) => ({
+      ...row,
+      provider_is_addon: row.provider_is_addon_int === 1,
+    }));
+  }
+
+  /**
+   * Synchronizes availability on a valid upstream `ok` response.
+   * Upserts returned providers with miss_count=0 and sync_status='ok'.
+   * For previously active rows omitted from `providers`, increments miss_count
+   * and marks sync_status='removed' once miss_count >= MISS_REMOVAL_THRESHOLD.
+   */
+  async syncAvailabilityOk(
+    titleId: string,
+    seasonId: string | null,
+    providers: UpstreamProvider[],
+    verifiedAt: string,
+  ): Promise<{ changed: boolean }> {
+    const existingRows = await this.listAvailabilityForTarget(titleId, seasonId);
+    const seenKeys = new Set<string>();
+    let changed = false;
+
+    for (const up of providers) {
+      const provider = await this.ensureProvider(up.tmdbProviderId, up.name);
+      const monetization: MonetizationType =
+        up.monetizationType === 'subscription_base' && provider.is_addon === 1
+          ? 'add_on_channel'
+          : up.monetizationType;
+
+      const key = `${provider.id}|US|${monetization}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const prev = existingRows.find(
+        (r) =>
+          r.provider_id === provider.id &&
+          r.region === 'US' &&
+          r.monetization_type === monetization,
+      );
+
+      if (prev) {
+        if (prev.sync_status !== 'ok' || prev.availability_scope !== up.availabilityScope) {
+          changed = true;
+        }
+        await this.db
+          .prepare(
+            `UPDATE availability
+             SET availability_scope = ?, sync_status = 'ok', miss_count = 0, last_verified_at = ?
+             WHERE id = ?`,
+          )
+          .bind(up.availabilityScope, verifiedAt, prev.id)
+          .run();
+      } else {
+        changed = true;
+        const id = crypto.randomUUID();
+        await this.db
+          .prepare(
+            `INSERT INTO availability (
+               id, title_id, season_id, provider_id, region, monetization_type,
+               availability_scope, sync_status, miss_count, last_verified_at
+             ) VALUES (?, ?, ?, ?, 'US', ?, ?, 'ok', 0, ?)`,
+          )
+          .bind(
+            id,
+            titleId,
+            seasonId,
+            provider.id,
+            monetization,
+            up.availabilityScope,
+            verifiedAt,
+          )
+          .run();
+      }
+    }
+
+    // Increment miss_count for active rows omitted from this healthy response
+    for (const prev of existingRows) {
+      if (prev.sync_status === 'removed') continue;
+      const key = `${prev.provider_id}|${prev.region}|${prev.monetization_type}`;
+      if (!seenKeys.has(key)) {
+        const nextMiss = prev.miss_count + 1;
+        const nextStatus: SyncStatus =
+          nextMiss >= MISS_REMOVAL_THRESHOLD ? 'removed' : prev.sync_status;
+        if (nextStatus === 'removed') {
+          changed = true;
+        }
+        await this.db
+          .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
+          .bind(nextMiss, nextStatus, prev.id)
+          .run();
+      }
+    }
+
+    return { changed };
+  }
+
+  /**
+   * Handles a healthy `ok_empty` response: increments miss_count on all active rows,
+   * removing them once miss_count >= MISS_REMOVAL_THRESHOLD.
+   */
+  async syncAvailabilityOkEmpty(
+    titleId: string,
+    seasonId: string | null,
+  ): Promise<{ changed: boolean }> {
+    const existingRows = await this.listAvailabilityForTarget(titleId, seasonId);
+    let changed = false;
+
+    for (const prev of existingRows) {
+      if (prev.sync_status === 'removed') continue;
+      const nextMiss = prev.miss_count + 1;
+      const nextStatus: SyncStatus =
+        nextMiss >= MISS_REMOVAL_THRESHOLD ? 'removed' : prev.sync_status;
+      if (nextStatus === 'removed') {
+        changed = true;
+      }
+      await this.db
+        .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
+        .bind(nextMiss, nextStatus, prev.id)
+        .run();
+    }
+
+    return { changed };
+  }
+
+  /**
+   * Handles transient upstream errors: marks active rows stale without incrementing miss_count.
+   */
+  async markAvailabilityStale(titleId: string, seasonId: string | null): Promise<void> {
+    if (seasonId === null) {
+      await this.db
+        .prepare(
+          `UPDATE availability SET sync_status = 'stale'
+           WHERE title_id = ? AND season_id IS NULL AND sync_status != 'removed'`,
+        )
+        .bind(titleId)
+        .run();
+    } else {
+      await this.db
+        .prepare(
+          `UPDATE availability SET sync_status = 'stale'
+           WHERE title_id = ? AND season_id = ? AND sync_status != 'removed'`,
+        )
+        .bind(titleId, seasonId)
+        .run();
+    }
+  }
+
+  // --- Watchlist ---
+
+  async getWatchlistItemById(id: string): Promise<WatchlistItemRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM watchlist_items WHERE id = ?')
+      .bind(id)
+      .first<WatchlistItemRecord>();
+  }
+
+  async getWatchlistItemByTitleId(titleId: string): Promise<WatchlistItemRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM watchlist_items WHERE title_id = ?')
+      .bind(titleId)
+      .first<WatchlistItemRecord>();
+  }
+
+  async addOrReactivateWatchlistItem(input: {
+    titleId: string;
+    seasonId: string | null;
+    notes: string | null;
+    nowIso: string;
+  }): Promise<{ item: WatchlistItemRecord; status: 'created' | 'reactivated' | 'conflict' }> {
+    const existing = await this.getWatchlistItemByTitleId(input.titleId);
+    if (existing) {
+      if (existing.state === 'dismissed') {
+        await this.db
+          .prepare(
+            `UPDATE watchlist_items
+             SET state = 'queued', season_id = COALESCE(?, season_id),
+                 notes = COALESCE(?, notes), updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(input.seasonId, input.notes, input.nowIso, existing.id)
+          .run();
+        return { item: (await this.getWatchlistItemById(existing.id))!, status: 'reactivated' };
+      }
+      return { item: existing, status: 'conflict' };
+    }
+
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO watchlist_items (
+           id, title_id, season_id, state, user_rating, provider_override_id,
+           notes, added_at, updated_at
+         ) VALUES (?, ?, ?, 'queued', NULL, NULL, ?, ?, ?)`,
+      )
+      .bind(id, input.titleId, input.seasonId, input.notes, input.nowIso, input.nowIso)
+      .run();
+
+    return { item: (await this.getWatchlistItemById(id))!, status: 'created' };
+  }
+
+  async updateWatchlistItem(
+    id: string,
+    patch: {
+      state?: WatchlistState;
+      userRating?: number | null;
+      notes?: string | null;
+      providerOverrideId?: string | null;
+      seasonId?: string | null;
+      nowIso: string;
+    },
+  ): Promise<WatchlistItemRecord | null> {
+    const existing = await this.getWatchlistItemById(id);
+    if (!existing) return null;
+
+    const nextState = patch.state !== undefined ? patch.state : existing.state;
+    const nextRating = patch.userRating !== undefined ? patch.userRating : existing.user_rating;
+    const nextNotes = patch.notes !== undefined ? patch.notes : existing.notes;
+    const nextOverride =
+      patch.providerOverrideId !== undefined
+        ? patch.providerOverrideId
+        : existing.provider_override_id;
+    const nextSeasonId = patch.seasonId !== undefined ? patch.seasonId : existing.season_id;
+
+    await this.db
+      .prepare(
+        `UPDATE watchlist_items
+         SET state = ?, user_rating = ?, notes = ?, provider_override_id = ?,
+             season_id = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(nextState, nextRating, nextNotes, nextOverride, nextSeasonId, patch.nowIso, id)
+      .run();
+
+    return this.getWatchlistItemById(id);
+  }
+
+  async deleteWatchlistItem(id: string): Promise<boolean> {
+    const res = await this.db
+      .prepare('DELETE FROM watchlist_items WHERE id = ?')
+      .bind(id)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async listWatchlistJoined(includeInactive: boolean): Promise<WatchlistJoinedRow[]> {
+    const whereClause = includeInactive ? '' : `WHERE w.state IN ('queued', 'watching')`;
+    const { results: items } = await this.db
+      .prepare(`SELECT * FROM watchlist_items w ${whereClause} ORDER BY w.added_at DESC`)
+      .all<WatchlistItemRecord>();
+
+    const providers = await this.listProviders();
+    const providerMap = new Map(providers.map((p) => [p.id, p]));
+
+    const rows: WatchlistJoinedRow[] = [];
+    for (const item of items) {
+      const title = await this.getTitleById(item.title_id);
+      if (!title) continue;
+      const season =
+        item.season_id !== null
+          ? await this.getSeasonById(item.season_id)
+          : title.media_type === 'series'
+            ? await this.getLatestSeasonForTitle(title.id)
+            : null;
+      const avail = await this.listAvailabilityForTarget(
+        title.id,
+        title.media_type === 'series' ? (season?.id ?? null) : null,
+      );
+      const overrideName =
+        item.provider_override_id !== null
+          ? (providerMap.get(item.provider_override_id)?.canonical_name ?? null)
+          : null;
+
+      rows.push({
+        watchlist: item,
+        title,
+        season,
+        availability: avail,
+        providerOverrideName: overrideName,
+      });
+    }
+    return rows;
+  }
+
+  // --- Due Media for Refresh ---
+
+  async listDueSeasons(nowIso: string, limit: number): Promise<Array<{ season: SeasonRecord; title: TitleRecord }>> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT s.*
+         FROM seasons s
+         JOIN titles t ON t.id = s.title_id
+         WHERE s.next_check_at <= ?
+           AND (
+             EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = s.title_id AND w.state IN ('queued', 'watching'))
+             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = s.title_id AND m.review_status = 'pending')
+           )
+         ORDER BY s.next_check_at ASC
+         LIMIT ?`,
+      )
+      .bind(nowIso, limit)
+      .all<SeasonRecord>();
+
+    const out: Array<{ season: SeasonRecord; title: TitleRecord }> = [];
+    for (const season of results) {
+      const title = await this.getTitleById(season.title_id);
+      if (title) out.push({ season, title });
+    }
+    return out;
+  }
+
+  async listDueMovies(nowIso: string, limit: number): Promise<TitleRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT t.*
+         FROM titles t
+         WHERE t.media_type = 'movie'
+           AND (t.next_check_at IS NULL OR t.next_check_at <= ?)
+           AND (
+             EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
+             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
+           )
+         ORDER BY COALESCE(t.next_check_at, '') ASC
+         LIMIT ?`,
+      )
+      .bind(nowIso, limit)
+      .all<TitleRecord>();
+    return results;
+  }
+
+  // --- Sources & Source Mentions (Inbox) ---
+
+  async listSources(): Promise<SourceRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM sources ORDER BY name ASC')
+      .all<SourceRecord>();
+    return results;
+  }
+
+  async getSourceById(id: string): Promise<SourceRecord | null> {
+    return this.db.prepare('SELECT * FROM sources WHERE id = ?').bind(id).first<SourceRecord>();
+  }
+
+  async getSourceByUrl(feedUrl: string): Promise<SourceRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM sources WHERE feed_url = ?')
+      .bind(feedUrl)
+      .first<SourceRecord>();
+  }
+
+  async createSource(input: {
+    name: string;
+    feedUrl: string;
+    sourceType: SourceType;
+    trustWeight: number;
+    nowIso: string;
+  }): Promise<SourceRecord> {
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO sources (
+           id, name, feed_url, source_type, trust_weight, etag,
+           enabled, last_polled_at, next_check_at, consecutive_failures
+         ) VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, 0)`,
+      )
+      .bind(id, input.name, input.feedUrl, input.sourceType, input.trustWeight, input.nowIso)
+      .run();
+    return (await this.getSourceById(id))!;
+  }
+
+  async updateSource(
+    id: string,
+    patch: { name?: string; trustWeight?: number; enabled?: boolean },
+  ): Promise<SourceRecord | null> {
+    const existing = await this.getSourceById(id);
+    if (!existing) return null;
+
+    const nextName = patch.name !== undefined ? patch.name : existing.name;
+    const nextTrust = patch.trustWeight !== undefined ? patch.trustWeight : existing.trust_weight;
+    const nextEnabled =
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
+
+    await this.db
+      .prepare('UPDATE sources SET name = ?, trust_weight = ?, enabled = ? WHERE id = ?')
+      .bind(nextName, nextTrust, nextEnabled, id)
+      .run();
+    return this.getSourceById(id);
+  }
+
+  async deleteSource(id: string): Promise<boolean> {
+    const res = await this.db.prepare('DELETE FROM sources WHERE id = ?').bind(id).run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async listDueSources(nowIso: string, limit: number): Promise<SourceRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT * FROM sources
+         WHERE enabled = 1 AND next_check_at <= ?
+         ORDER BY next_check_at ASC
+         LIMIT ?`,
+      )
+      .bind(nowIso, limit)
+      .all<SourceRecord>();
+    return results;
+  }
+
+  async recordSourcePollSuccess(
+    id: string,
+    etag: string | null,
+    polledAt: string,
+    nextCheckAt: string,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE sources
+         SET etag = COALESCE(?, etag), last_polled_at = ?, next_check_at = ?, consecutive_failures = 0
+         WHERE id = ?`,
+      )
+      .bind(etag, polledAt, nextCheckAt, id)
+      .run();
+  }
+
+  async recordSourcePollFailure(
+    id: string,
+    consecutiveFailures: number,
+    polledAt: string,
+    nextCheckAt: string,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE sources
+         SET last_polled_at = ?, next_check_at = ?, consecutive_failures = ?
+         WHERE id = ?`,
+      )
+      .bind(polledAt, nextCheckAt, consecutiveFailures, id)
+      .run();
+  }
+
+  async insertSourceMentionIfNew(input: UpsertSourceMentionInput): Promise<boolean> {
+    const id = crypto.randomUUID();
+    const res = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO source_mentions (
+           id, source_id, title_id, season_id, item_guid, item_url,
+           item_title, short_attribution, published_at, review_status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      )
+      .bind(
+        id,
+        input.sourceId,
+        input.titleId,
+        input.seasonId,
+        input.itemGuid,
+        input.itemUrl,
+        input.itemTitle,
+        input.shortAttribution,
+        input.publishedAt,
+      )
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async getSourceMentionById(id: string): Promise<SourceMentionRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM source_mentions WHERE id = ?')
+      .bind(id)
+      .first<SourceMentionRecord>();
+  }
+
+  async setSourceMentionStatus(id: string, status: ReviewStatus): Promise<SourceMentionRecord | null> {
+    const existing = await this.getSourceMentionById(id);
+    if (!existing) return null;
+    await this.db
+      .prepare('UPDATE source_mentions SET review_status = ? WHERE id = ?')
+      .bind(status, id)
+      .run();
+    return this.getSourceMentionById(id);
+  }
+
+  async listInboxJoined(status: ReviewStatus): Promise<InboxJoinedRow[]> {
+    const { results: mentions } = await this.db
+      .prepare(
+        `SELECT * FROM source_mentions
+         WHERE review_status = ?
+         ORDER BY COALESCE(published_at, '') DESC, id DESC`,
+      )
+      .bind(status)
+      .all<SourceMentionRecord>();
+
+    const rows: InboxJoinedRow[] = [];
+    for (const mention of mentions) {
+      const source = await this.getSourceById(mention.source_id);
+      const title = await this.getTitleById(mention.title_id);
+      if (!source || !title) continue;
+      const season =
+        mention.season_id !== null
+          ? await this.getSeasonById(mention.season_id)
+          : title.media_type === 'series'
+            ? await this.getLatestSeasonForTitle(title.id)
+            : null;
+      const availability = await this.listAvailabilityForTarget(
+        title.id,
+        title.media_type === 'series' ? (season?.id ?? null) : null,
+      );
+      rows.push({ mention, source, title, season, availability });
+    }
+    return rows;
+  }
+
+  // --- Taste Preferences & Scoring Context ---
+
+  async listPreferences(): Promise<TastePreferenceRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM taste_preferences ORDER BY created_at DESC')
+      .all<TastePreferenceRecord>();
+    return results;
+  }
+
+  async addPreference(
+    prefType: PrefType,
+    value: string,
+    nowIso: string,
+  ): Promise<TastePreferenceRecord> {
+    const existing = await this.db
+      .prepare('SELECT * FROM taste_preferences WHERE pref_type = ? AND value = ?')
+      .bind(prefType, value)
+      .first<TastePreferenceRecord>();
+    if (existing) return existing;
+
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        'INSERT INTO taste_preferences (id, pref_type, value, created_at) VALUES (?, ?, ?, ?)',
+      )
+      .bind(id, prefType, value, nowIso)
+      .run();
+
+    return (await this.db
+      .prepare('SELECT * FROM taste_preferences WHERE id = ?')
+      .bind(id)
+      .first<TastePreferenceRecord>())!;
+  }
+
+  async deletePreference(id: string): Promise<boolean> {
+    const res = await this.db
+      .prepare('DELETE FROM taste_preferences WHERE id = ?')
+      .bind(id)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async getScoringContext(): Promise<{
+    positiveGenres: Set<string>;
+    explicitAvoidGenres: Set<string>;
+    dismissedGenreCounts: Map<string, number>;
+    sourceTrustByTitleId: Map<string, { sourceName: string; trustWeight: number }>;
+  }> {
+    const prefs = await this.listPreferences();
+    const positiveGenres = new Set<string>();
+    const explicitAvoidGenres = new Set<string>();
+    const seedTitleIds: string[] = [];
+
+    for (const p of prefs) {
+      if (p.pref_type === 'genre_like') {
+        positiveGenres.add(p.value);
+      } else if (p.pref_type === 'genre_avoid') {
+        explicitAvoidGenres.add(p.value);
+      } else if (p.pref_type === 'seed_title') {
+        seedTitleIds.push(p.value);
+      }
+    }
+
+    // Hydrated seed title genres from D1 (zero external calls)
+    for (const titleId of seedTitleIds) {
+      const t = await this.getTitleById(titleId);
+      if (!t) continue;
+      for (const g of parseGenresJson(t.genres_json)) {
+        positiveGenres.add(g);
+      }
+    }
+
+    // Positively rated watchlist items (user_rating >= 4)
+    const { results: highRated } = await this.db
+      .prepare(
+        `SELECT t.genres_json
+         FROM watchlist_items w
+         JOIN titles t ON t.id = w.title_id
+         WHERE w.user_rating >= 4`,
+      )
+      .all<{ genres_json: string }>();
+    for (const row of highRated) {
+      for (const g of parseGenresJson(row.genres_json)) {
+        positiveGenres.add(g);
+      }
+    }
+
+    // Dismissed items (watchlist dismissed + inbox mentions dismissed)
+    const dismissedGenreCounts = new Map<string, number>();
+    const { results: dismissedRows } = await this.db
+      .prepare(
+        `SELECT t.genres_json
+         FROM watchlist_items w
+         JOIN titles t ON t.id = w.title_id
+         WHERE w.state = 'dismissed'
+         UNION ALL
+         SELECT t.genres_json
+         FROM source_mentions m
+         JOIN titles t ON t.id = m.title_id
+         WHERE m.review_status = 'dismissed'`,
+      )
+      .all<{ genres_json: string }>();
+    for (const row of dismissedRows) {
+      for (const g of parseGenresJson(row.genres_json)) {
+        dismissedGenreCounts.set(g, (dismissedGenreCounts.get(g) ?? 0) + 1);
+      }
+    }
+
+    // Enabled citing sources with pending/approved mentions
+    const { results: trustRows } = await this.db
+      .prepare(
+        `SELECT m.title_id, s.name AS source_name, s.trust_weight
+         FROM source_mentions m
+         JOIN sources s ON s.id = m.source_id
+         WHERE s.enabled = 1 AND m.review_status IN ('pending', 'approved')`,
+      )
+      .all<TitleSourceTrustRow>();
+
+    const sourceTrustByTitleId = new Map<string, { sourceName: string; trustWeight: number }>();
+    for (const row of trustRows) {
+      const cur = sourceTrustByTitleId.get(row.title_id);
+      if (!cur || row.trust_weight > cur.trustWeight) {
+        sourceTrustByTitleId.set(row.title_id, {
+          sourceName: row.source_name,
+          trustWeight: row.trust_weight,
+        });
+      }
+    }
+
+    return {
+      positiveGenres,
+      explicitAvoidGenres,
+      dismissedGenreCounts,
+      sourceTrustByTitleId,
+    };
+  }
+}
+
+export function parseGenresJson(genresJson: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(genresJson);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string');
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}

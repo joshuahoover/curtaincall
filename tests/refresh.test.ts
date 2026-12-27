@@ -1,0 +1,213 @@
+import { env } from 'cloudflare:test';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { Repository } from '../src/db/repository';
+import { RssSourceAdapter } from '../src/adapters/rss';
+import { TmdbAdapter } from '../src/adapters/tmdb';
+import {
+  pollSourcesBatch,
+  refreshMediaBatch,
+  runScheduledRefresh,
+} from '../src/jobs/refresh';
+import { MAX_SUBREQUESTS_PER_RUN, SubrequestBudget } from '../src/domain/types';
+import tvAiringFixture from './fixtures/tmdb_tv_airing.json';
+import movieFixture from './fixtures/tmdb_movie.json';
+import rssPodcastXml from './fixtures/rss_podcast_feed.xml?raw';
+
+async function clearMutableTables() {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_items'),
+    env.DB.prepare('DELETE FROM availability'),
+    env.DB.prepare('DELETE FROM seasons'),
+    env.DB.prepare('DELETE FROM titles'),
+    env.DB.prepare('DELETE FROM sources'),
+    env.DB.prepare('DELETE FROM taste_preferences'),
+  ]);
+}
+
+describe('Refresh Jobs (Miniflare D1)', () => {
+  beforeEach(async () => {
+    await clearMutableTables();
+  });
+
+  it('deduplicates multi-title RSS mentions on (source_id, item_guid, title_id) and respects budget', async () => {
+    const repo = new Repository(env.DB);
+    const now = new Date('2026-12-26T12:00:00Z');
+
+    await repo.createSource({
+      name: 'The Watch',
+      feedUrl: 'https://feeds.example.com/watch.xml',
+      sourceType: 'podcast',
+      trustWeight: 15,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
+    const mockRssFetch: typeof fetch = async () =>
+      new Response(rssPodcastXml, {
+        status: 200,
+        headers: { etag: '"etag-1"' },
+      });
+
+    const mockTmdbFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/search/multi?query=Severance')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ id: 95396, media_type: 'tv', name: 'Severance', first_air_date: '2022-02-18' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/search/multi?query=Dune')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              { id: 693134, media_type: 'movie', title: 'Dune: Part Two', release_date: '2024-02-27' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/tv/95396/season/2')) {
+        return new Response(JSON.stringify(tvAiringFixture.season2), { status: 200 });
+      }
+      if (url.includes('/tv/95396?')) {
+        return new Response(JSON.stringify(tvAiringFixture.series), { status: 200 });
+      }
+      if (url.includes('/movie/693134?')) {
+        return new Response(JSON.stringify(movieFixture), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const budget = new SubrequestBudget(MAX_SUBREQUESTS_PER_RUN);
+    const stats = await pollSourcesBatch(
+      repo,
+      new RssSourceAdapter(mockRssFetch),
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { budget, now },
+    );
+
+    expect(stats.feedsPolled).toBe(1);
+    // Both "Severance" and "Dune: Part Two" from the same ep-401 guid are saved
+    expect(stats.mentionsCreated).toBe(2);
+    expect(budget.count).toBeLessThanOrEqual(MAX_SUBREQUESTS_PER_RUN);
+
+    // Re-polling same feed 7 hours later is idempotent (0 new mentions)
+    const later = new Date('2026-12-26T19:00:00Z');
+    const secondStats = await pollSourcesBatch(
+      repo,
+      new RssSourceAdapter(mockRssFetch),
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { now: later },
+    );
+    expect(secondStats.mentionsCreated).toBe(0);
+    expect((await repo.listInboxJoined('pending')).length).toBe(2);
+  });
+
+  it('refreshes both due series and due movies while preserving user notes/ratings on date shifts', async () => {
+    const repo = new Repository(env.DB);
+    const now = new Date('2026-12-26T12:00:00Z');
+
+    // Seed a due movie and a due series on watchlist
+    const movie = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 693134,
+      name: 'Dune: Part Two',
+      releaseYear: 2024,
+      releaseDate: '2024-02-27',
+      overviewShort: null,
+      genres: ['Science Fiction'],
+      voteAverage: 8.2,
+      voteCount: 5100,
+      nextCheckAt: '2026-12-25T00:00:00Z',
+      nowIso: '2026-12-01T00:00:00Z',
+    });
+    const series = await repo.upsertTitle({
+      mediaType: 'series',
+      tmdbId: 95396,
+      name: 'Severance',
+      releaseYear: 2022,
+      releaseDate: '2022-02-18',
+      overviewShort: null,
+      genres: ['Drama'],
+      voteAverage: 8.4,
+      voteCount: 1850,
+      nowIso: '2026-12-01T00:00:00Z',
+    });
+    const { season } = await repo.upsertSeason({
+      titleId: series.id,
+      seasonNumber: 2,
+      episodeCount: 6,
+      premiereDate: '2026-12-04',
+      finaleDate: '2027-01-01', // will shift to 2027-01-08
+      dateConfidence: 'estimated',
+      partSummary: null,
+      status: 'airing',
+      lastCheckedAt: '2026-12-20T00:00:00Z',
+      nextCheckAt: '2026-12-25T00:00:00Z',
+    });
+
+    const wSeries = await repo.addOrReactivateWatchlistItem({
+      titleId: series.id,
+      seasonId: season.id,
+      notes: 'Heard on The Watch',
+      nowIso: '2026-12-20T00:00:00Z',
+    });
+    await repo.updateWatchlistItem(wSeries.item.id, {
+      userRating: 5,
+      nowIso: '2026-12-21T00:00:00Z',
+    });
+    await repo.addOrReactivateWatchlistItem({
+      titleId: movie.id,
+      seasonId: null,
+      notes: 'Watch on Max',
+      nowIso: '2026-12-20T00:00:00Z',
+    });
+
+    const mockTmdbFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/tv/95396/season/2')) {
+        return new Response(JSON.stringify(tvAiringFixture.season2), { status: 200 });
+      }
+      if (url.includes('/tv/95396?')) {
+        return new Response(JSON.stringify(tvAiringFixture.series), { status: 200 });
+      }
+      if (url.includes('/movie/693134?')) {
+        return new Response(JSON.stringify(movieFixture), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const stats = await refreshMediaBatch(
+      repo,
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { now },
+    );
+
+    expect(stats.seasonsRefreshed).toBe(1);
+    expect(stats.moviesRefreshed).toBe(1);
+
+    const updatedSeason = await repo.getSeasonById(season.id);
+    expect(updatedSeason?.finale_date).toBe('2027-01-08');
+    expect(updatedSeason?.date_confidence).toBe('confirmed');
+    expect(updatedSeason?.last_changed_at).toBe(now.toISOString());
+
+    const preservedWatchlist = await repo.getWatchlistItemById(wSeries.item.id);
+    expect(preservedWatchlist?.notes).toBe('Heard on The Watch');
+    expect(preservedWatchlist?.user_rating).toBe(5);
+
+    const movieAvail = await repo.listAvailabilityForTarget(movie.id, null);
+    expect(movieAvail.some((a) => a.provider_id === 'max')).toBe(true);
+  });
+
+  it('never exceeds MAX_SUBREQUESTS_PER_RUN in runScheduledRefresh', async () => {
+    const repo = new Repository(env.DB);
+    const result = await runScheduledRefresh(
+      repo,
+      new RssSourceAdapter(async () => new Response('', { status: 500 })),
+      new TmdbAdapter('tok', async () => new Response('', { status: 500 })),
+    );
+    expect(result.subrequestsUsed).toBeLessThanOrEqual(MAX_SUBREQUESTS_PER_RUN);
+  });
+});

@@ -1,0 +1,375 @@
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import type { SearchResult, SourceRecord, SourceType } from '../domain/types';
+import { api, PreferencesResponse } from './api';
+
+interface SettingsViewProps {
+  onPreferencesChanged: () => void;
+}
+
+export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
+  const [prefs, setPrefs] = useState<PreferencesResponse | null>(null);
+  const [sources, setSources] = useState<SourceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Seed title search
+  const [seedQuery, setSeedQuery] = useState('');
+  const [seedResults, setSeedResults] = useState<SearchResult[]>([]);
+
+  // Genre preference controls
+  const [selectedLikeGenre, setSelectedLikeGenre] = useState('');
+  const [selectedAvoidGenre, setSelectedAvoidGenre] = useState('');
+
+  // New RSS source form
+  const [sourceName, setSourceName] = useState('');
+  const [feedUrl, setFeedUrl] = useState('');
+  const [sourceType, setSourceType] = useState<SourceType>('podcast');
+  const [trustWeight, setTrustWeight] = useState(12);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [prefRes, srcRes] = await Promise.all([
+        api.getPreferences(),
+        api.getSources(),
+      ]);
+      setPrefs(prefRes);
+      setSources(srcRes.sources);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load settings');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleSeedSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    if (seedQuery.trim().length < 2) return;
+    setError(null);
+    try {
+      const res = await api.searchTitles(seedQuery.trim());
+      setSeedResults(res.results.slice(0, 5));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Seed search failed');
+    }
+  };
+
+  const handleAddSeed = async (item: SearchResult) => {
+    setError(null);
+    try {
+      await api.addSeedTitlePreference(item.tmdbId, item.mediaType);
+      setSeedResults([]);
+      setSeedQuery('');
+      await loadAll();
+      onPreferencesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add seed title');
+    }
+  };
+
+  const handleAddGenre = async (prefType: 'genre_like' | 'genre_avoid', value: string) => {
+    if (!value) return;
+    setError(null);
+    try {
+      await api.addGenrePreference(prefType, value);
+      if (prefType === 'genre_like') setSelectedLikeGenre('');
+      else setSelectedAvoidGenre('');
+      await loadAll();
+      onPreferencesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add genre');
+    }
+  };
+
+  const handleDeletePref = async (id: string) => {
+    setError(null);
+    try {
+      await api.deletePreference(id);
+      await loadAll();
+      onPreferencesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove preference');
+    }
+  };
+
+  const handleCreateSource = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await api.createSource({
+        name: sourceName.trim(),
+        feed_url: feedUrl.trim(),
+        source_type: sourceType,
+        trust_weight: trustWeight,
+      });
+      setSourceName('');
+      setFeedUrl('');
+      setTrustWeight(12);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add RSS source');
+    }
+  };
+
+  const handleToggleSource = async (source: SourceRecord) => {
+    setError(null);
+    try {
+      await api.updateSource(source.id, { enabled: source.enabled !== 1 });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update source');
+    }
+  };
+
+  const handleDeleteSource = async (id: string) => {
+    setError(null);
+    try {
+      await api.deleteSource(id);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete source');
+    }
+  };
+
+  if (loading) {
+    return <p className="card-meta">Loading settings…</p>;
+  }
+
+  return (
+    <section className="settings-grid" aria-label="Settings">
+      {error && (
+        <div className="status-banner error" role="alert">
+          {error}
+        </div>
+      )}
+
+      <div className="panel">
+        <h2>Taste Profile — Seed Titles</h2>
+        <p className="card-meta" style={{ marginTop: 0 }}>
+          Add favorite series or movies so CurtainCall boosts titles sharing their genres.
+        </p>
+        <form className="form-row" onSubmit={(e) => void handleSeedSearch(e)}>
+          <input
+            type="search"
+            style={{ flex: 1 }}
+            placeholder="Search a favorite series or movie…"
+            aria-label="Search seed title"
+            value={seedQuery}
+            onChange={(e) => setSeedQuery(e.target.value)}
+            minLength={2}
+          />
+          <button type="submit" className="btn">
+            Find
+          </button>
+        </form>
+
+        {seedResults.length > 0 && (
+          <div className="source-list" style={{ marginBottom: 12 }}>
+            {seedResults.map((r) => (
+              <div className="search-result-item" key={`${r.mediaType}-${r.tmdbId}`}>
+                <span>
+                  <strong>{r.name}</strong>{' '}
+                  <span className="card-meta">
+                    ({r.mediaType}
+                    {r.releaseYear ? ` · ${r.releaseYear}` : ''})
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void handleAddSeed(r)}
+                >
+                  Add seed
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="chip-list">
+          {prefs?.seedTitles.length === 0 ? (
+            <span className="card-meta">No seed titles configured yet.</span>
+          ) : (
+            prefs?.seedTitles.map((st) => (
+              <span className="chip" key={st.id}>
+                {st.name}
+                <button
+                  type="button"
+                  aria-label={`Remove ${st.name}`}
+                  onClick={() => void handleDeletePref(st.id)}
+                >
+                  ×
+                </button>
+              </span>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="panel">
+        <h2>Taste Profile — Canonical TMDB Genres</h2>
+        <div className="form-row">
+          <select
+            aria-label="Select genre to like"
+            value={selectedLikeGenre}
+            onChange={(e) => setSelectedLikeGenre(e.target.value)}
+          >
+            <option value="">Choose genre to boost…</option>
+            {prefs?.canonicalGenres.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!selectedLikeGenre}
+            onClick={() => void handleAddGenre('genre_like', selectedLikeGenre)}
+          >
+            + Like
+          </button>
+
+          <select
+            aria-label="Select genre to avoid"
+            value={selectedAvoidGenre}
+            onChange={(e) => setSelectedAvoidGenre(e.target.value)}
+          >
+            <option value="">Choose genre to avoid…</option>
+            {prefs?.canonicalGenres.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!selectedAvoidGenre}
+            onClick={() => void handleAddGenre('genre_avoid', selectedAvoidGenre)}
+          >
+            + Avoid
+          </button>
+        </div>
+
+        <div className="chip-list" style={{ marginBottom: 8 }}>
+          {prefs?.genreLikes.map((g) => (
+            <span className="chip badge-ok" key={g.id}>
+              Like: {g.value}
+              <button
+                type="button"
+                aria-label={`Remove liked genre ${g.value}`}
+                onClick={() => void handleDeletePref(g.id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          {prefs?.genreAvoids.map((g) => (
+            <span className="chip badge-warn" key={g.id}>
+              Avoid: {g.value}
+              <button
+                type="button"
+                aria-label={`Remove avoided genre ${g.value}`}
+                onClick={() => void handleDeletePref(g.id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="panel">
+        <h2>Configured RSS / Atom Sources</h2>
+        <p className="card-meta" style={{ marginTop: 0 }}>
+          Add HTTPS podcast, newsletter, or critic RSS/Atom feeds. Quoted titles in feed items
+          appear in your Inbox for review.
+        </p>
+
+        <form className="form-row" onSubmit={(e) => void handleCreateSource(e)}>
+          <input
+            type="text"
+            placeholder="Source name (e.g. The Watch)"
+            aria-label="Source name"
+            value={sourceName}
+            onChange={(e) => setSourceName(e.target.value)}
+            required
+          />
+          <input
+            type="url"
+            style={{ flex: 1, minWidth: 220 }}
+            placeholder="https://example.com/feed.xml"
+            aria-label="Feed URL"
+            value={feedUrl}
+            onChange={(e) => setFeedUrl(e.target.value)}
+            required
+          />
+          <select
+            aria-label="Source type"
+            value={sourceType}
+            onChange={(e) => setSourceType(e.target.value as SourceType)}
+          >
+            <option value="podcast">Podcast</option>
+            <option value="newsletter">Newsletter</option>
+            <option value="critic_rss">Critic RSS</option>
+          </select>
+          <input
+            type="number"
+            min={0}
+            max={20}
+            style={{ width: 72 }}
+            aria-label="Trust weight (0 to 20)"
+            title="Trust weight (0–20)"
+            value={trustWeight}
+            onChange={(e) => setTrustWeight(Number(e.target.value))}
+          />
+          <button type="submit" className="btn btn-primary">
+            Add Source
+          </button>
+        </form>
+
+        {sources.length === 0 ? (
+          <div className="empty-state">
+            <h3>No RSS sources configured yet</h3>
+            <p>Add your first podcast or review feed above to start populating the Inbox.</p>
+          </div>
+        ) : (
+          <div className="source-list">
+            {sources.map((s) => (
+              <div className="source-row" key={s.id}>
+                <div>
+                  <strong>{s.name}</strong>{' '}
+                  <span className="badge">{s.source_type}</span>{' '}
+                  <span className="badge badge-info">Trust +{s.trust_weight}</span>
+                  <div className="card-meta">{s.feed_url}</div>
+                </div>
+                <div className="header-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleToggleSource(s)}
+                  >
+                    {s.enabled === 1 ? 'Disable' : 'Enable'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void handleDeleteSource(s.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
