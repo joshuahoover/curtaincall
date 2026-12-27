@@ -1,7 +1,6 @@
 import {
   AvailabilityWithProvider,
   DateConfidence,
-  GroupByOption,
   MediaType,
   MISS_REMOVAL_THRESHOLD,
   MonetizationType,
@@ -694,39 +693,28 @@ export class Repository {
     return null;
   }
 
-  async getWatchlistGroupOrder(
-    groupBy: GroupByOption,
-  ): Promise<Map<string, Map<string, number>>> {
+  async getWatchlistOrder(): Promise<Map<string, number>> {
     const { results } = await this.db
       .prepare(
-        `SELECT group_key, watchlist_item_id, position
-         FROM watchlist_group_order
-         WHERE group_by = ?
-         ORDER BY group_key ASC, position ASC`,
+        `SELECT watchlist_item_id, position
+         FROM watchlist_order
+         ORDER BY position ASC`,
       )
-      .bind(groupBy)
-      .all<{ group_key: string; watchlist_item_id: string; position: number }>();
+      .all<{ watchlist_item_id: string; position: number }>();
 
-    const map = new Map<string, Map<string, number>>();
+    const map = new Map<string, number>();
     for (const row of results) {
-      let groupMap = map.get(row.group_key);
-      if (!groupMap) {
-        groupMap = new Map<string, number>();
-        map.set(row.group_key, groupMap);
-      }
-      groupMap.set(row.watchlist_item_id, row.position);
+      map.set(row.watchlist_item_id, row.position);
     }
     return map;
   }
 
   /**
-   * Saves a custom order for items within a single (group_by, group_key).
-   * Merges cleanly when only a subset of the group's items is provided
-   * (e.g., when inactive items or add-on filters hide some members).
+   * Saves the single global custom order across the watchlist.
+   * Merges cleanly when only a subset of items is provided
+   * (e.g., when inactive items are hidden or a filter is active).
    */
-  async saveWatchlistGroupOrder(
-    groupBy: GroupByOption,
-    groupKey: string,
+  async saveWatchlistOrder(
     orderedItemIds: string[],
     nowIso: string,
   ): Promise<string[]> {
@@ -742,11 +730,9 @@ export class Repository {
     const { results: existingRows } = await this.db
       .prepare(
         `SELECT watchlist_item_id
-         FROM watchlist_group_order
-         WHERE group_by = ? AND group_key = ?
+         FROM watchlist_order
          ORDER BY position ASC`,
       )
-      .bind(groupBy, groupKey)
       .all<{ watchlist_item_id: string }>();
 
     const existingIds = existingRows.map((r) => r.watchlist_item_id);
@@ -776,20 +762,18 @@ export class Repository {
     }
 
     const stmts: D1PreparedStatement[] = [
-      this.db
-        .prepare('DELETE FROM watchlist_group_order WHERE group_by = ? AND group_key = ?')
-        .bind(groupBy, groupKey),
+      this.db.prepare('DELETE FROM watchlist_order'),
     ];
 
     for (let i = 0; i < merged.length; i++) {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO watchlist_group_order (
-               group_by, group_key, watchlist_item_id, position, updated_at
-             ) VALUES (?, ?, ?, ?, ?)`,
+            `INSERT INTO watchlist_order (
+               watchlist_item_id, position, updated_at
+             ) VALUES (?, ?, ?)`,
           )
-          .bind(groupBy, groupKey, merged[i]!, i, nowIso),
+          .bind(merged[i]!, i, nowIso),
       );
     }
 

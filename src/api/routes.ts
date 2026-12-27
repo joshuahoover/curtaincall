@@ -146,7 +146,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
   app.get('/api/watchlist', async (c) => {
     const groupByRaw = c.req.query('groupBy') ?? 'service';
     const sortRaw = c.req.query('sort') ?? 'custom';
-    if (groupByRaw !== 'service' && groupByRaw !== 'end_date') {
+    if (groupByRaw !== 'none' && groupByRaw !== 'service' && groupByRaw !== 'end_date') {
       return c.json(apiError('Invalid groupBy parameter', 'VALIDATION_ERROR'), 400);
     }
     if (
@@ -168,9 +168,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     const [rows, scoringCtx, customOrder] = await Promise.all([
       repo.listWatchlistJoined(includeInactive),
       repo.getScoringContext(),
-      sort === 'custom'
-        ? repo.getWatchlistGroupOrder(groupBy)
-        : Promise.resolve(undefined),
+      sort === 'custom' ? repo.getWatchlistOrder() : Promise.resolve(undefined),
     ]);
 
     const itemViews: WatchlistItemView[] = rows.map((row) => {
@@ -425,16 +423,6 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
     }
 
-    const groupBy = body.group_by;
-    if (groupBy !== 'service' && groupBy !== 'end_date') {
-      return c.json(apiError("group_by must be 'service' or 'end_date'", 'VALIDATION_ERROR'), 400);
-    }
-
-    const groupKey = typeof body.group_key === 'string' ? body.group_key.trim() : '';
-    if (!groupKey) {
-      return c.json(apiError('group_key must be a non-empty string', 'VALIDATION_ERROR'), 400);
-    }
-
     if (
       !Array.isArray(body.item_ids) ||
       body.item_ids.some((id) => typeof id !== 'string' || id.trim() === '')
@@ -455,16 +443,9 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       );
     }
 
-    const savedIds = await repo.saveWatchlistGroupOrder(
-      groupBy,
-      groupKey,
-      itemIds,
-      getNow().toISOString(),
-    );
+    const savedIds = await repo.saveWatchlistOrder(itemIds, getNow().toISOString());
 
     return c.json({
-      group_by: groupBy,
-      group_key: groupKey,
       item_ids: savedIds,
     });
   });

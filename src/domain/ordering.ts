@@ -1,3 +1,5 @@
+import type { WatchlistGroup } from './types';
+
 export interface BatchRankEntry {
   id: string;
   originalIndex: number;
@@ -267,4 +269,63 @@ export function computeEdgeAutoScrollDelta(
   }
 
   return 0;
+}
+
+/**
+ * Extracts the deduplicated global item ID order from any grouped watchlist view,
+ * using each item's 1-based globalRank when present.
+ */
+export function extractGlobalOrderedIds(groups: readonly WatchlistGroup[]): string[] {
+  const seen = new Map<string, { rank: number; firstSeen: number }>();
+  let order = 0;
+
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (!seen.has(item.id)) {
+        seen.set(item.id, {
+          rank: item.globalRank ?? Number.POSITIVE_INFINITY,
+          firstSeen: order++,
+        });
+      }
+    }
+  }
+
+  return [...seen.entries()]
+    .sort(([, a], [, b]) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return a.firstSeen - b.firstSeen;
+    })
+    .map(([id]) => id);
+}
+
+/**
+ * Re-projects all watchlist groups using a new global item ID order so every
+ * group (including multi-service titles) reflects updated global ranks immediately.
+ */
+export function projectGroupsWithGlobalOrder(
+  groups: readonly WatchlistGroup[],
+  nextGlobalIds: readonly string[],
+): WatchlistGroup[] {
+  const rankById = new Map<string, number>();
+  for (let i = 0; i < nextGlobalIds.length; i++) {
+    rankById.set(nextGlobalIds[i]!, i + 1);
+  }
+
+  return groups.map((group) => {
+    const sortedItems = [...group.items]
+      .sort((a, b) => {
+        const aRank = rankById.get(a.id) ?? a.globalRank ?? Number.POSITIVE_INFINITY;
+        const bRank = rankById.get(b.id) ?? b.globalRank ?? Number.POSITIVE_INFINITY;
+        return aRank - bRank;
+      })
+      .map((item) => {
+        const nextRank = rankById.get(item.id);
+        return nextRank !== undefined ? { ...item, globalRank: nextRank } : item;
+      });
+
+    return {
+      ...group,
+      items: sortedItems,
+    };
+  });
 }

@@ -391,58 +391,70 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
     ]);
 
-    // Invalid group_by rejected
-    const badGroup = await app.fetch(
-      new Request('https://app.example.com/api/watchlist/order', {
-        method: 'PUT',
-        headers: authHeaders,
-        body: JSON.stringify({ group_by: 'invalid', group_key: 'netflix', item_ids: ['w-1'] }),
+    // Invalid groupBy query parameter rejected
+    const badGroupQuery = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?groupBy=invalid', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
       }),
       testEnv,
     );
-    expect(badGroup.status).toBe(400);
+    expect(badGroupQuery.status).toBe(400);
+
+    // Invalid item_ids rejected
+    const badPayload = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ item_ids: [''] }),
+      }),
+      testEnv,
+    );
+    expect(badPayload.status).toBe(400);
 
     // Unknown watchlist item ID rejected
     const badItem = await app.fetch(
       new Request('https://app.example.com/api/watchlist/order', {
         method: 'PUT',
         headers: authHeaders,
-        body: JSON.stringify({ group_by: 'service', group_key: 'netflix', item_ids: ['w-missing'] }),
+        body: JSON.stringify({ item_ids: ['w-missing'] }),
       }),
       testEnv,
     );
     expect(badItem.status).toBe(400);
 
-    // Save different order for netflix vs hulu
-    const saveNetflix = await app.fetch(
+    // Save global custom order across the watchlist
+    const saveGlobal = await app.fetch(
       new Request('https://app.example.com/api/watchlist/order', {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
-          group_by: 'service',
-          group_key: 'netflix',
           item_ids: ['w-2', 'w-3', 'w-1'],
         }),
       }),
       testEnv,
     );
-    expect(saveNetflix.status).toBe(200);
+    expect(saveGlobal.status).toBe(200);
 
-    const saveHulu = await app.fetch(
-      new Request('https://app.example.com/api/watchlist/order', {
-        method: 'PUT',
-        headers: authHeaders,
-        body: JSON.stringify({
-          group_by: 'service',
-          group_key: 'hulu',
-          item_ids: ['w-3', 'w-1', 'w-2'],
-        }),
+    // GET /api/watchlist?groupBy=none returns one deduplicated group in global order with globalRank
+    const noneRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?groupBy=none', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
       }),
       testEnv,
     );
-    expect(saveHulu.status).toBe(200);
+    expect(noneRes.status).toBe(200);
+    const noneJson = (await noneRes.json()) as {
+      groups: Array<{ key: string; label: string; items: Array<{ id: string; globalRank: number }> }>;
+    };
+    expect(noneJson.groups).toHaveLength(1);
+    expect(noneJson.groups[0]?.key).toBe('all');
+    expect(noneJson.groups[0]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-2', 1],
+      ['w-3', 2],
+      ['w-1', 3],
+    ]);
 
-    // GET /api/watchlist without explicit sort param applies custom order by default
+    // GET /api/watchlist?groupBy=service applies the same global order and globalRank within each group
     const defaultRes = await app.fetch(
       new Request('https://app.example.com/api/watchlist?groupBy=service', {
         headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
@@ -451,27 +463,29 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(defaultRes.status).toBe(200);
     const defaultJson = (await defaultRes.json()) as {
-      groups: Array<{ key: string; items: Array<{ id: string }> }>;
+      groups: Array<{ key: string; items: Array<{ id: string; globalRank: number }> }>;
     };
-    expect(defaultJson.groups.find((g) => g.key === 'netflix')?.items.map((i) => i.id)).toEqual([
-      'w-2',
-      'w-3',
-      'w-1',
+    expect(
+      defaultJson.groups.find((g) => g.key === 'netflix')?.items.map((i) => [i.id, i.globalRank]),
+    ).toEqual([
+      ['w-2', 1],
+      ['w-3', 2],
+      ['w-1', 3],
     ]);
-    expect(defaultJson.groups.find((g) => g.key === 'hulu')?.items.map((i) => i.id)).toEqual([
-      'w-3',
-      'w-1',
-      'w-2',
+    expect(
+      defaultJson.groups.find((g) => g.key === 'hulu')?.items.map((i) => [i.id, i.globalRank]),
+    ).toEqual([
+      ['w-2', 1],
+      ['w-3', 2],
+      ['w-1', 3],
     ]);
 
-    // Subset reorder on netflix (only w-1 and w-2 visible) swaps their slots while keeping w-3 in slot 1
+    // Subset reorder (only w-1 and w-2 submitted) swaps their global slots while keeping w-3 in slot 1
     const subsetRes = await app.fetch(
       new Request('https://app.example.com/api/watchlist/order', {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
-          group_by: 'service',
-          group_key: 'netflix',
           item_ids: ['w-1', 'w-2'],
         }),
       }),
@@ -503,8 +517,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
         method: 'PUT',
         headers: { ...authHeaders, Origin: 'https://evil.example.com' },
         body: JSON.stringify({
-          group_by: 'service',
-          group_key: 'netflix',
           item_ids: ['w-1', 'w-2'],
         }),
       }),

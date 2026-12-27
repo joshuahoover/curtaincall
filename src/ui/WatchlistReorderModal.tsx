@@ -9,28 +9,32 @@ import {
 
 interface WatchlistReorderModalProps {
   group: WatchlistGroup | null;
+  globalOrderedIds: string[];
   initialFocusItemId: string | null;
   filterNote?: string;
   onClose: () => void;
-  onApply: (
-    groupKey: string,
-    groupLabel: string,
-    orderedIds: string[],
-  ) => Promise<boolean>;
+  onApply: (groupLabel: string, orderedGlobalIds: string[]) => Promise<boolean>;
 }
 
-function buildInitialRanks(group: WatchlistGroup | null): Record<string, string> {
+function buildInitialRanks(
+  group: WatchlistGroup | null,
+  globalIndexById: Map<string, number>,
+): Record<string, string> {
   if (!group) return {};
   const next: Record<string, string> = {};
   for (let i = 0; i < group.items.length; i++) {
     const item = group.items[i]!;
-    next[item.id] = String(i + 1);
+    const globalIdx = globalIndexById.get(item.id);
+    next[item.id] = String(
+      globalIdx !== undefined ? globalIdx + 1 : (item.globalRank ?? i + 1),
+    );
   }
   return next;
 }
 
 export function WatchlistReorderModal({
   group,
+  globalOrderedIds,
   initialFocusItemId,
   filterNote,
   onClose,
@@ -44,8 +48,16 @@ export function WatchlistReorderModal({
   const filterInputId = useId();
   const discardNoticeId = useId();
 
+  const globalIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < globalOrderedIds.length; i++) {
+      map.set(globalOrderedIds[i]!, i);
+    }
+    return map;
+  }, [globalOrderedIds]);
+
   const [rankValues, setRankValues] = useState<Record<string, string>>(() =>
-    buildInitialRanks(group),
+    buildInitialRanks(group, globalIndexById),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [filterQuery, setFilterQuery] = useState('');
@@ -54,50 +66,53 @@ export function WatchlistReorderModal({
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
   const open = group !== null;
+  const openGroupKey = group?.key ?? null;
+  const latestGroupRef = useRef(group);
+  const latestGlobalIndexRef = useRef(globalIndexById);
+  latestGroupRef.current = group;
+  latestGlobalIndexRef.current = globalIndexById;
 
-  // Reset local draft state whenever a group modal opens
+  // Reset local draft state whenever a group modal opens or switches group
   useEffect(() => {
-    if (!group) return;
-    setRankValues(buildInitialRanks(group));
+    if (!openGroupKey || !latestGroupRef.current) return;
+    setRankValues(buildInitialRanks(latestGroupRef.current, latestGlobalIndexRef.current));
     setFieldErrors({});
     setFilterQuery('');
     setSaving(false);
     setSubmitError(null);
     setShowDiscardConfirm(false);
-  }, [group]);
+  }, [openGroupKey]);
 
-  const entries: BatchRankEntry[] = useMemo(() => {
+  const allEntries: BatchRankEntry[] = useMemo(() => {
     if (!group) return [];
-    return group.items.map((item, idx) => ({
-      id: item.id,
-      originalIndex: idx,
-      rawRank: rankValues[item.id] ?? String(idx + 1),
+    return globalOrderedIds.map((id, originalIndex) => ({
+      id,
+      originalIndex,
+      rawRank: rankValues[id] ?? String(originalIndex + 1),
     }));
-  }, [group, rankValues]);
+  }, [group, globalOrderedIds, rankValues]);
 
-  const hasDirtyEdits = useMemo(() => {
-    if (!group) return false;
-    return group.items.some(
-      (item, idx) => (rankValues[item.id] ?? String(idx + 1)).trim() !== String(idx + 1),
-    );
-  }, [group, rankValues]);
-
-  const previewResult = useMemo(() => {
-    if (!group || entries.length === 0) return null;
-    return computeBatchReorderedIds(entries);
-  }, [group, entries]);
-
-  const movedCount = useMemo(() => {
-    if (!group || !previewResult || !previewResult.ok) return 0;
+  const editedCount = useMemo(() => {
+    if (!group) return 0;
     let count = 0;
     for (let i = 0; i < group.items.length; i++) {
-      const id = group.items[i]!.id;
-      if (previewResult.previewIndexById[id] !== i) {
+      const item = group.items[i]!;
+      const startRank =
+        (globalIndexById.get(item.id) ?? (item.globalRank ? item.globalRank - 1 : i)) + 1;
+      const current = (rankValues[item.id] ?? String(startRank)).trim();
+      if (current !== String(startRank)) {
         count += 1;
       }
     }
     return count;
-  }, [group, previewResult]);
+  }, [group, globalIndexById, rankValues]);
+
+  const hasDirtyEdits = editedCount > 0;
+
+  const previewResult = useMemo(() => {
+    if (!group || allEntries.length === 0) return null;
+    return computeBatchReorderedIds(allEntries);
+  }, [group, allEntries]);
 
   const dirtyRef = useRef(hasDirtyEdits);
   const savingRef = useRef(saving);
@@ -216,7 +231,7 @@ export function WatchlistReorderModal({
 
   const handleReset = () => {
     if (!group || saving) return;
-    setRankValues(buildInitialRanks(group));
+    setRankValues(buildInitialRanks(group, globalIndexById));
     setFieldErrors({});
     setSubmitError(null);
     setShowDiscardConfirm(false);
@@ -234,9 +249,9 @@ export function WatchlistReorderModal({
     });
   };
 
-  const handleRankBlur = (itemId: string, originalIndex: number) => {
-    const raw = rankValues[itemId] ?? String(originalIndex + 1);
-    if (raw.trim() === String(originalIndex + 1)) {
+  const handleRankBlur = (itemId: string, startRank: number) => {
+    const raw = rankValues[itemId] ?? String(startRank);
+    if (raw.trim() === String(startRank)) {
       return;
     }
     const parsed = parseSortRankInput(raw);
@@ -247,7 +262,7 @@ export function WatchlistReorderModal({
 
   const handleQuickEdge = (itemId: string, edge: 'top' | 'bottom') => {
     if (!group || saving) return;
-    const nextRank = computeQuickEdgeRankValue(entries, itemId, edge);
+    const nextRank = computeQuickEdgeRankValue(allEntries, itemId, edge);
     handleRankChange(itemId, nextRank);
   };
 
@@ -255,11 +270,10 @@ export function WatchlistReorderModal({
     e.preventDefault();
     if (!group || saving) return;
 
-    const result = computeBatchReorderedIds(entries);
+    const result = computeBatchReorderedIds(allEntries);
     if (!result.ok) {
       setFieldErrors(result.errors);
-      setSubmitError('Fix the highlighted position numbers before applying.');
-      // Clear filter if the first invalid input is currently hidden
+      setSubmitError('Fix the highlighted rank numbers before applying.');
       if (filterQuery.trim() !== '') {
         setFilterQuery('');
       }
@@ -282,7 +296,7 @@ export function WatchlistReorderModal({
     setSaving(true);
     setSubmitError(null);
     try {
-      const ok = await onApply(group.key, group.label, result.orderedIds);
+      const ok = await onApply(group.label, result.orderedIds);
       if (ok) {
         setShowDiscardConfirm(false);
         dialogRef.current?.close();
@@ -300,13 +314,20 @@ export function WatchlistReorderModal({
   const visibleEntries = useMemo(() => {
     if (!group) return [];
     return group.items
-      .map((item, originalIndex) => ({ item, originalIndex }))
+      .map((item, localIndex) => {
+        const globalIndex =
+          globalIndexById.get(item.id) ??
+          (item.globalRank !== undefined ? item.globalRank - 1 : localIndex);
+        return { item, globalRank: globalIndex + 1 };
+      })
       .filter(({ item }) =>
         normalizedFilter ? item.name.toLowerCase().includes(normalizedFilter) : true,
       );
-  }, [group, normalizedFilter]);
+  }, [group, globalIndexById, normalizedFilter]);
 
-  const totalCount = group?.items.length ?? 0;
+  const groupCount = group?.items.length ?? 0;
+  const globalCount = globalOrderedIds.length;
+  const isSubsetOfGlobal = groupCount < globalCount;
 
   return (
     <dialog
@@ -323,8 +344,8 @@ export function WatchlistReorderModal({
             <div className="reorder-modal-heading">
               <h1 id={headingId}>Reorder {group.label}</h1>
               <p id={instructionsId} className="reorder-modal-subtitle">
-                Edit position numbers (decimals like 2.5 work) or use Top / Bottom, then tap Apply
-                Order.
+                Edit global rank numbers (1–{globalCount}, decimals like 2.5 work) or use Top /
+                Bottom, then tap Apply Order.
                 {filterNote ? ` ${filterNote}` : ''}
               </p>
             </div>
@@ -339,7 +360,7 @@ export function WatchlistReorderModal({
             </button>
           </div>
 
-          {totalCount >= 8 && (
+          {groupCount >= 8 && (
             <search className="reorder-search" aria-label={`Filter titles in ${group.label}`}>
               <label htmlFor={filterInputId} className="visually-hidden">
                 Filter titles in {group.label}
@@ -348,7 +369,7 @@ export function WatchlistReorderModal({
                 id={filterInputId}
                 type="search"
                 className="reorder-search-input"
-                placeholder={`Filter ${totalCount} titles…`}
+                placeholder={`Filter ${groupCount} titles…`}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 autoCorrect="off"
@@ -357,7 +378,7 @@ export function WatchlistReorderModal({
               />
               {normalizedFilter && (
                 <span className="reorder-search-count">
-                  {visibleEntries.length} of {totalCount}
+                  {visibleEntries.length} of {groupCount}
                 </span>
               )}
             </search>
@@ -380,7 +401,7 @@ export function WatchlistReorderModal({
               aria-hidden={!showDiscardConfirm}
             >
               <span id={discardNoticeId} className="reorder-discard-text">
-                Discard unsaved order changes?
+                Discard unsaved rank changes?
               </span>
               <div className="reorder-discard-actions">
                 <button
@@ -418,10 +439,9 @@ export function WatchlistReorderModal({
                 </p>
               ) : (
                 <ol className="reorder-list">
-                  {visibleEntries.map(({ item, originalIndex }) => {
-                    const originalRank = originalIndex + 1;
-                    const rawRank = rankValues[item.id] ?? String(originalRank);
-                    const isEdited = rawRank.trim() !== String(originalRank);
+                  {visibleEntries.map(({ item, globalRank }) => {
+                    const rawRank = rankValues[item.id] ?? String(globalRank);
+                    const isEdited = rawRank.trim() !== String(globalRank);
                     const fieldError = fieldErrors[item.id];
                     const previewIndex =
                       previewResult && previewResult.ok
@@ -430,9 +450,9 @@ export function WatchlistReorderModal({
                     const previewRank =
                       previewIndex !== undefined ? previewIndex + 1 : undefined;
                     const willMove =
-                      previewRank !== undefined && previewRank !== originalRank;
+                      previewRank !== undefined && previewRank !== globalRank;
                     const isAtPreviewTop = previewIndex === 0;
-                    const isAtPreviewBottom = previewIndex === totalCount - 1;
+                    const isAtPreviewBottom = previewIndex === globalCount - 1;
                     const inputId = `reorder-rank-${item.id}`;
                     const errorId = `reorder-err-${item.id}`;
 
@@ -444,7 +464,7 @@ export function WatchlistReorderModal({
                         <div className="reorder-row-main">
                           <div className="reorder-input-wrap">
                             <label htmlFor={inputId} className="visually-hidden">
-                              Position for {item.name}
+                              Global rank for {item.name}
                             </label>
                             <input
                               ref={(el) => {
@@ -469,7 +489,7 @@ export function WatchlistReorderModal({
                               aria-describedby={fieldError ? errorId : undefined}
                               onFocus={(e) => e.currentTarget.select()}
                               onChange={(e) => handleRankChange(item.id, e.target.value)}
-                              onBlur={() => handleRankBlur(item.id, originalIndex)}
+                              onBlur={() => handleRankBlur(item.id, globalRank)}
                               onKeyDown={(e) => {
                                 if (e.nativeEvent.isComposing) return;
                               }}
@@ -482,9 +502,9 @@ export function WatchlistReorderModal({
                               {willMove && (
                                 <span
                                   className="reorder-preview-pill"
-                                  aria-label={`Will move from position ${originalRank} to ${previewRank}`}
+                                  aria-label={`Will move from global rank ${globalRank} to ${previewRank}`}
                                 >
-                                  #{originalRank} → #{previewRank}
+                                  #{globalRank} → #{previewRank}
                                 </span>
                               )}
                             </div>
@@ -502,8 +522,8 @@ export function WatchlistReorderModal({
                               type="button"
                               className="btn-icon-subtle"
                               disabled={saving || isAtPreviewTop}
-                              aria-label={`Move ${item.name} to top`}
-                              title="Move to top"
+                              aria-label={`Move ${item.name} to global rank #1`}
+                              title="Move to #1 overall"
                               onClick={() => handleQuickEdge(item.id, 'top')}
                             >
                               <svg
@@ -526,8 +546,8 @@ export function WatchlistReorderModal({
                               type="button"
                               className="btn-icon-subtle"
                               disabled={saving || isAtPreviewBottom}
-                              aria-label={`Move ${item.name} to bottom`}
-                              title="Move to bottom"
+                              aria-label={`Move ${item.name} to bottom (global rank #${globalCount})`}
+                              title={`Move to #${globalCount} overall`}
                               onClick={() => handleQuickEdge(item.id, 'bottom')}
                             >
                               <svg
@@ -564,11 +584,11 @@ export function WatchlistReorderModal({
             <div className="reorder-footer">
               <div className="reorder-footer-status">
                 <span className="reorder-summary-text">
-                  {movedCount > 0
-                    ? `${movedCount} ${movedCount === 1 ? 'title' : 'titles'} will move`
-                    : hasDirtyEdits
-                      ? 'Order unchanged'
-                      : `${totalCount} titles`}
+                  {editedCount > 0
+                    ? `${editedCount} edited`
+                    : isSubsetOfGlobal
+                      ? `${groupCount} of ${globalCount} titles`
+                      : `${globalCount} titles`}
                 </span>
                 {hasDirtyEdits && (
                   <button

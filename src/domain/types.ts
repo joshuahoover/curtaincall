@@ -46,7 +46,7 @@ export type ApiErrorCode =
   | 'UPSTREAM_ERROR'
   | 'INTERNAL_ERROR';
 
-export type GroupByOption = 'service' | 'end_date';
+export type GroupByOption = 'none' | 'service' | 'end_date';
 export type SortOption = 'custom' | 'score' | 'end_date' | 'service';
 
 export type EndDateBucket =
@@ -57,6 +57,8 @@ export type EndDateBucket =
   | 'Hiatus / Split / TBD';
 
 export const UNAVAILABLE_SERVICE_GROUP = 'Unavailable / Not Streaming';
+export const ALL_TITLES_GROUP_KEY = 'all';
+export const ALL_TITLES_GROUP_LABEL = 'All Titles';
 
 export const TMDB_GENRES = [
   'Action',
@@ -255,6 +257,7 @@ export interface WatchlistItemView {
     lastVerifiedAt: string;
   }>;
   score: ScoreResult;
+  globalRank?: number;
   addedAt: string;
   updatedAt: string;
 }

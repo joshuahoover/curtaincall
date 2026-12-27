@@ -1,4 +1,6 @@
 import {
+  ALL_TITLES_GROUP_KEY,
+  ALL_TITLES_GROUP_LABEL,
   EndDateBucket,
   GroupByOption,
   MonetizationType,
@@ -16,7 +18,7 @@ export interface GroupingOptions {
   includeAddons: boolean;
   includeRentBuy: boolean;
   todayNy: string;
-  customOrder?: Map<string, Map<string, number>>;
+  customOrder?: Map<string, number>;
 }
 
 const END_DATE_BUCKET_ORDER: EndDateBucket[] = [
@@ -220,13 +222,46 @@ export function sortItems(
   });
 }
 
+function rankWatchlistItemsGlobally(
+  items: WatchlistItemView[],
+  options: Omit<GroupingOptions, 'groupBy'>,
+): WatchlistItemView[] {
+  const sorted = sortItems(
+    items,
+    options.sort,
+    options.includeAddons,
+    options.includeRentBuy,
+    options.customOrder,
+  );
+  return sorted.map((item, idx) => ({
+    ...item,
+    globalRank: idx + 1,
+  }));
+}
+
+export function groupByNone(
+  items: WatchlistItemView[],
+  options: Omit<GroupingOptions, 'groupBy'>,
+): WatchlistGroup[] {
+  const ranked = rankWatchlistItemsGlobally(items, options);
+  if (ranked.length === 0) return [];
+  return [
+    {
+      key: ALL_TITLES_GROUP_KEY,
+      label: ALL_TITLES_GROUP_LABEL,
+      items: ranked,
+    },
+  ];
+}
+
 export function groupByService(
   items: WatchlistItemView[],
   options: Omit<GroupingOptions, 'groupBy'>,
 ): WatchlistGroup[] {
+  const ranked = rankWatchlistItemsGlobally(items, options);
   const map = new Map<string, { label: string; items: WatchlistItemView[] }>();
 
-  for (const item of items) {
+  for (const item of ranked) {
     const qualifying = getQualifyingProviders(
       item,
       options.includeAddons,
@@ -262,13 +297,7 @@ export function groupByService(
     .map(([key, val]) => ({
       key,
       label: val.label,
-      items: sortItems(
-        val.items,
-        options.sort,
-        options.includeAddons,
-        options.includeRentBuy,
-        options.customOrder?.get(key),
-      ),
+      items: val.items,
     }));
 }
 
@@ -276,9 +305,10 @@ export function groupByEndDate(
   items: WatchlistItemView[],
   options: Omit<GroupingOptions, 'groupBy'>,
 ): WatchlistGroup[] {
+  const ranked = rankWatchlistItemsGlobally(items, options);
   const map = new Map<EndDateBucket, WatchlistItemView[]>();
 
-  for (const item of items) {
+  for (const item of ranked) {
     const bucket = classifyEndDateBucket(
       item,
       options.includeAddons,
@@ -294,13 +324,7 @@ export function groupByEndDate(
     (bucket) => ({
       key: bucket,
       label: bucket,
-      items: sortItems(
-        map.get(bucket)!,
-        options.sort,
-        options.includeAddons,
-        options.includeRentBuy,
-        options.customOrder?.get(bucket),
-      ),
+      items: map.get(bucket)!,
     }),
   );
 }
@@ -309,6 +333,9 @@ export function groupWatchlistItems(
   items: WatchlistItemView[],
   options: GroupingOptions,
 ): WatchlistGroup[] {
+  if (options.groupBy === 'none') {
+    return groupByNone(items, options);
+  }
   if (options.groupBy === 'service') {
     return groupByService(items, options);
   }

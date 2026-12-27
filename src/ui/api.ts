@@ -134,14 +134,10 @@ export const api = {
     });
   },
 
-  saveWatchlistGroupOrder(body: {
-    group_by: GroupByOption;
-    group_key: string;
-    item_ids: string[];
-  }): Promise<{ group_by: GroupByOption; group_key: string; item_ids: string[] }> {
+  saveWatchlistOrder(itemIds: string[]): Promise<{ item_ids: string[] }> {
     return requestJson('/api/watchlist/order', {
       method: 'PUT',
-      body: JSON.stringify(body),
+      body: JSON.stringify({ item_ids: itemIds }),
     });
   },
 

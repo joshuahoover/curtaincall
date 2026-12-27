@@ -15,8 +15,10 @@ import {
 } from '../domain/grouping';
 import {
   computeEdgeAutoScrollDelta,
+  extractGlobalOrderedIds,
   mergeReorderedSubset,
   moveItemToEdge,
+  projectGroupsWithGlobalOrder,
   reorderArray,
 } from '../domain/ordering';
 import { api, ProviderDto } from './api';
@@ -317,12 +319,17 @@ function animateFlip(
 ) {
   if (!gridEl || prefersReducedMotion()) return;
   const cards = gridEl.querySelectorAll<HTMLElement>('[data-item-id]');
+  if (cards.length > 80) return;
+  const viewportHeight = window.innerHeight;
   for (const card of cards) {
     const id = card.dataset.itemId;
     if (!id) continue;
     const prev = previousRects.get(id);
     if (!prev) continue;
     const next = card.getBoundingClientRect();
+    const prevOffscreen = prev.bottom < 0 || prev.top > viewportHeight;
+    const nextOffscreen = next.bottom < 0 || next.top > viewportHeight;
+    if (prevOffscreen && nextOffscreen) continue;
     const dx = prev.left - next.left;
     const dy = prev.top - next.top;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
@@ -449,10 +456,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     void loadData();
   }, [loadData, refreshSignal]);
 
-  const persistGroupOrder = useCallback(
+  const persistGlobalOrder = useCallback(
     async (
-      groupKey: string,
-      orderedItemIds: string[],
+      orderedGlobalIds: string[],
       previousGroups: WatchlistGroup[],
       switchToCustomSort: boolean,
     ): Promise<boolean> => {
@@ -462,11 +468,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         setSort('custom');
       }
       try {
-        await api.saveWatchlistGroupOrder({
-          group_by: groupBy,
-          group_key: groupKey,
-          item_ids: orderedItemIds,
-        });
+        await api.saveWatchlistOrder(orderedGlobalIds);
         return true;
       } catch (err) {
         groupsRef.current = previousGroups;
@@ -475,60 +477,51 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         return false;
       }
     },
-    [groupBy],
+    [],
   );
 
-  const commitGroupOrderIds = useCallback(
+  const commitGlobalOrderIds = useCallback(
     (
-      groupKey: string,
-      nextVisibleIds: string[],
+      nextGlobalIds: string[],
       announcement: string,
-      releasedCardEl?: HTMLElement | null,
+      options?: { groupKey?: string; releasedCardEl?: HTMLElement | null },
     ): Promise<boolean> => {
       const previousGroups = groupsRef.current;
-      const targetGroup = previousGroups.find((g) => g.key === groupKey);
-      if (!targetGroup) return Promise.resolve(false);
-
-      const fullIds = targetGroup.items.map((item) => item.id);
-      const mergedFullIds = mergeReorderedSubset(fullIds, nextVisibleIds);
-      const orderChanged = mergedFullIds.some((id, idx) => id !== fullIds[idx]);
+      const currentGlobalIds = extractGlobalOrderedIds(previousGroups);
+      const orderChanged =
+        nextGlobalIds.length !== currentGlobalIds.length ||
+        nextGlobalIds.some((id, idx) => id !== currentGlobalIds[idx]);
       if (!orderChanged) return Promise.resolve(true);
 
-      const gridEl = gridRefs.current.get(groupKey) ?? null;
+      const gridEl = options?.groupKey
+        ? (gridRefs.current.get(options.groupKey) ?? null)
+        : null;
       const previousRects = new Map<string, DOMRect>();
       if (gridEl && !prefersReducedMotion()) {
-        for (const card of gridEl.querySelectorAll<HTMLElement>('[data-item-id]')) {
-          const id = card.dataset.itemId;
-          if (id) previousRects.set(id, card.getBoundingClientRect());
+        const cards = gridEl.querySelectorAll<HTMLElement>('[data-item-id]');
+        if (cards.length <= 80) {
+          for (const card of cards) {
+            const id = card.dataset.itemId;
+            if (id) previousRects.set(id, card.getBoundingClientRect());
+          }
         }
       }
 
-      const byId = new Map(targetGroup.items.map((item) => [item.id, item]));
-      const nextItems = mergedFullIds
-        .map((id) => byId.get(id))
-        .filter((item): item is WatchlistItemView => item !== undefined);
-
-      const nextGroups = previousGroups.map((g) =>
-        g.key === groupKey ? { ...g, items: nextItems } : g,
-      );
-
+      const nextGroups = projectGroupsWithGlobalOrder(previousGroups, nextGlobalIds);
       groupsRef.current = nextGroups;
       setGroups(nextGroups);
 
-      window.requestAnimationFrame(() => {
-        animateFlip(gridEl, previousRects, releasedCardEl);
-      });
+      if (gridEl && previousRects.size > 0) {
+        window.requestAnimationFrame(() => {
+          animateFlip(gridEl, previousRects, options?.releasedCardEl);
+        });
+      }
 
       announce(announcement);
 
-      return persistGroupOrder(
-        groupKey,
-        nextItems.map((i) => i.id),
-        previousGroups,
-        sort !== 'custom',
-      );
+      return persistGlobalOrder(nextGlobalIds, previousGroups, sort !== 'custom');
     },
-    [announce, persistGroupOrder, sort],
+    [announce, persistGlobalOrder, sort],
   );
 
   const commitGroupReorder = useCallback(
@@ -542,15 +535,18 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       releasedCardEl?: HTMLElement | null,
     ) => {
       if (fromIndex === toIndex) return;
+      const currentGlobalIds = extractGlobalOrderedIds(groupsRef.current);
       const nextVisibleIds = reorderArray(visibleItemIds, fromIndex, toIndex);
-      void commitGroupOrderIds(
-        groupKey,
-        nextVisibleIds,
-        `Moved ${movedItemName} to position ${toIndex + 1} of ${nextVisibleIds.length} in ${groupLabel}.`,
-        releasedCardEl,
+      const nextGlobalIds = mergeReorderedSubset(currentGlobalIds, nextVisibleIds);
+      const movedId = visibleItemIds[fromIndex];
+      const newGlobalRank = movedId ? nextGlobalIds.indexOf(movedId) + 1 : toIndex + 1;
+      void commitGlobalOrderIds(
+        nextGlobalIds,
+        `Moved ${movedItemName} to global rank #${newGlobalRank} in ${groupLabel}.`,
+        { groupKey, releasedCardEl },
       );
     },
-    [commitGroupOrderIds],
+    [commitGlobalOrderIds],
   );
 
   const handleQuickMoveEdge = useCallback(
@@ -564,30 +560,31 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       if (edge === 'top' && itemIndex === 0) return;
       if (edge === 'bottom' && itemIndex === group.items.length - 1) return;
 
+      const currentGlobalIds = extractGlobalOrderedIds(groupsRef.current);
       const nextVisibleIds = moveItemToEdge(
         group.items.map((i) => i.id),
         itemIndex,
         edge,
       );
-      const targetPosition = edge === 'top' ? 1 : group.items.length;
-      void commitGroupOrderIds(
-        group.key,
-        nextVisibleIds,
-        `Moved ${item.name} to ${edge === 'top' ? 'top (#1)' : `bottom (#${targetPosition})`} in ${group.label}.`,
+      const nextGlobalIds = mergeReorderedSubset(currentGlobalIds, nextVisibleIds);
+      const newGlobalRank = nextGlobalIds.indexOf(item.id) + 1;
+      void commitGlobalOrderIds(
+        nextGlobalIds,
+        `Moved ${item.name} to ${edge === 'top' ? 'top' : 'bottom'} of ${group.label} (global rank #${newGlobalRank}).`,
+        { groupKey: group.key },
       );
     },
-    [commitGroupOrderIds],
+    [commitGlobalOrderIds],
   );
 
   const handleApplyBatchOrder = useCallback(
-    (groupKey: string, groupLabel: string, orderedVisibleIds: string[]): Promise<boolean> => {
-      return commitGroupOrderIds(
-        groupKey,
-        orderedVisibleIds,
-        `Updated order for ${orderedVisibleIds.length} titles in ${groupLabel}.`,
+    (groupLabel: string, orderedGlobalIds: string[]): Promise<boolean> => {
+      return commitGlobalOrderIds(
+        orderedGlobalIds,
+        `Updated global watchlist order from ${groupLabel}.`,
       );
     },
-    [commitGroupOrderIds],
+    [commitGlobalOrderIds],
   );
 
   const clearPointerDragIndicator = (drag: ActivePointerDrag) => {
@@ -837,17 +834,18 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     if (!isGrabbed) {
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
-        const fullGroup = groupsRef.current.find((g) => g.key === group.key);
+        const initialGlobalIds = extractGlobalOrderedIds(groupsRef.current);
         setKeyboardGrab({
           groupKey: group.key,
           groupLabel: group.label,
           itemId: item.id,
           itemName: item.name,
-          initialItemIds: (fullGroup ?? group).items.map((i) => i.id),
+          initialItemIds: initialGlobalIds,
           hasMoved: false,
         });
+        const displayRank = item.globalRank ?? currentIndex + 1;
         announce(
-          `Grabbed ${item.name}, position ${currentIndex + 1} of ${group.items.length} in ${group.label}. Use arrow keys to move, Space to drop, Escape to cancel.`,
+          `Grabbed ${item.name}, global rank #${displayRank} in ${group.label}. Use arrow keys to move, Space to drop, Escape to cancel.`,
         );
       }
       return;
@@ -855,18 +853,10 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
 
     if (e.key === 'Escape') {
       e.preventDefault();
-      const restoredIds = keyboardGrab.initialItemIds;
-      const previousGroups = groupsRef.current;
-      const restoredGroups = previousGroups.map((g) => {
-        if (g.key !== group.key) return g;
-        const byId = new Map(g.items.map((i) => [i.id, i]));
-        return {
-          ...g,
-          items: restoredIds
-            .map((id) => byId.get(id))
-            .filter((x): x is WatchlistItemView => x !== undefined),
-        };
-      });
+      const restoredGroups = projectGroupsWithGlobalOrder(
+        groupsRef.current,
+        keyboardGrab.initialItemIds,
+      );
       groupsRef.current = restoredGroups;
       setGroups(restoredGroups);
       setKeyboardGrab(null);
@@ -877,20 +867,14 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       const moved = keyboardGrab.hasMoved;
+      const initialIds = keyboardGrab.initialItemIds;
       setKeyboardGrab(null);
       if (moved) {
-        const latestGroup = groupsRef.current.find((g) => g.key === group.key);
-        if (latestGroup) {
-          void persistGroupOrder(
-            group.key,
-            latestGroup.items.map((i) => i.id),
-            groupsRef.current,
-            sort !== 'custom',
-          );
-        }
-        announce(
-          `Dropped ${item.name} at position ${currentIndex + 1} of ${group.items.length} in ${group.label}.`,
-        );
+        const latestGlobalIds = extractGlobalOrderedIds(groupsRef.current);
+        const previousGroups = projectGroupsWithGlobalOrder(groupsRef.current, initialIds);
+        void persistGlobalOrder(latestGlobalIds, previousGroups, sort !== 'custom');
+        const finalRank = latestGlobalIds.indexOf(item.id) + 1;
+        announce(`Dropped ${item.name} at global rank #${finalRank} in ${group.label}.`);
       } else {
         announce(`Dropped ${item.name} without changing its position.`);
       }
@@ -913,32 +897,24 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     const gridEl = gridRefs.current.get(group.key) ?? null;
     const previousRects = new Map<string, DOMRect>();
     if (gridEl && !prefersReducedMotion()) {
-      for (const card of gridEl.querySelectorAll<HTMLElement>('[data-item-id]')) {
-        const id = card.dataset.itemId;
-        if (id) previousRects.set(id, card.getBoundingClientRect());
+      const cards = gridEl.querySelectorAll<HTMLElement>('[data-item-id]');
+      if (cards.length <= 80) {
+        for (const card of cards) {
+          const id = card.dataset.itemId;
+          if (id) previousRects.set(id, card.getBoundingClientRect());
+        }
       }
     }
 
     ignoringBlurRef.current = true;
+    const currentGlobalIds = extractGlobalOrderedIds(groupsRef.current);
     const nextVisibleIds = reorderArray(
       group.items.map((i) => i.id),
       currentIndex,
       nextIndex,
     );
-    const nextGroups = groupsRef.current.map((g) => {
-      if (g.key !== group.key) return g;
-      const mergedFullIds = mergeReorderedSubset(
-        g.items.map((i) => i.id),
-        nextVisibleIds,
-      );
-      const byId = new Map(g.items.map((i) => [i.id, i]));
-      return {
-        ...g,
-        items: mergedFullIds
-          .map((id) => byId.get(id))
-          .filter((x): x is WatchlistItemView => x !== undefined),
-      };
-    });
+    const nextGlobalIds = mergeReorderedSubset(currentGlobalIds, nextVisibleIds);
+    const nextGroups = projectGroupsWithGlobalOrder(groupsRef.current, nextGlobalIds);
     groupsRef.current = nextGroups;
     setGroups(nextGroups);
     setKeyboardGrab((prev) => (prev ? { ...prev, hasMoved: true } : prev));
@@ -948,12 +924,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       cardEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       handleEl.focus({ preventScroll: true });
       ignoringBlurRef.current = false;
-      animateFlip(gridEl, previousRects);
+      if (previousRects.size > 0) {
+        animateFlip(gridEl, previousRects);
+      }
     });
 
-    announce(
-      `Moved ${item.name} to position ${nextIndex + 1} of ${group.items.length} in ${group.label}.`,
-    );
+    const newRank = nextGlobalIds.indexOf(item.id) + 1;
+    announce(`Moved ${item.name} to global rank #${newRank} in ${group.label}.`);
   };
 
   const handleDragHandleBlur = (groupKey: string, itemId: string) => {
@@ -962,17 +939,12 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       return;
     }
     const moved = keyboardGrab.hasMoved;
+    const initialIds = keyboardGrab.initialItemIds;
     setKeyboardGrab(null);
     if (moved) {
-      const latestGroup = groupsRef.current.find((g) => g.key === groupKey);
-      if (latestGroup) {
-        void persistGroupOrder(
-          groupKey,
-          latestGroup.items.map((i) => i.id),
-          groupsRef.current,
-          sort !== 'custom',
-        );
-      }
+      const latestGlobalIds = extractGlobalOrderedIds(groupsRef.current);
+      const previousGroups = projectGroupsWithGlobalOrder(groupsRef.current, initialIds);
+      void persistGlobalOrder(latestGlobalIds, previousGroups, sort !== 'custom');
     }
   };
 
@@ -1032,6 +1004,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     );
   }, [providerFilter, providerOptions]);
 
+  const globalOrderedIds = useMemo(() => extractGlobalOrderedIds(groups), [groups]);
+  const totalGlobalCount = globalOrderedIds.length;
+
   const visibleGroups = useMemo(
     () =>
       filterWatchlistGroupsByProvider(groups, providerFilter, {
@@ -1042,14 +1017,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   );
 
   const reorderModalGroup = useMemo(() => {
-    if (!reorderModalState) return null;
-    const found = visibleGroups.find((g) => g.key === reorderModalState.groupKey);
-    return found && found.items.length > 1 ? found : null;
-  }, [reorderModalState, visibleGroups]);
+    if (!reorderModalState || totalGlobalCount < 2) return null;
+    return visibleGroups.find((g) => g.key === reorderModalState.groupKey) ?? null;
+  }, [reorderModalState, totalGlobalCount, visibleGroups]);
 
   const reorderModalFilterNote =
-    groupBy === 'end_date' && providerFilter && selectedProviderLabel
-      ? `Filtered to ${selectedProviderLabel}; hidden titles keep their slots.`
+    groupBy !== 'service' && providerFilter && selectedProviderLabel
+      ? `Filtered to ${selectedProviderLabel}.`
       : undefined;
 
   return (
@@ -1062,6 +1036,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
             value={groupBy}
             onChange={(e) => setGroupBy(e.target.value as GroupByOption)}
           >
+            <option value="none">No Grouping</option>
             <option value="service">US Streaming Service</option>
             <option value="end_date">Season Completion Date</option>
           </select>
@@ -1197,6 +1172,8 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                 );
                 const isBusy = busyId === item.id;
                 const canReorder = group.items.length > 1;
+                const canEditGlobalRank = totalGlobalCount > 1;
+                const displayRank = item.globalRank ?? itemIndex + 1;
                 const isKeyboardGrabbed =
                   keyboardGrab !== null &&
                   keyboardGrab.groupKey === group.key &&
@@ -1230,12 +1207,12 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                     <div className="card-top">
                       <div className="card-header-main">
                         <div className="card-order-rail">
-                          {canReorder ? (
+                          {canEditGlobalRank ? (
                             <button
                               type="button"
                               className="rank-badge rank-badge-btn"
-                              aria-label={`Position ${itemIndex + 1} of ${group.items.length} for ${item.name}. Open batch reorder`}
-                              title={`Position #${itemIndex + 1} — tap to edit order`}
+                              aria-label={`Global rank #${displayRank} of ${totalGlobalCount} for ${item.name}. Open batch reorder`}
+                              title={`Global rank #${displayRank} — tap to edit order`}
                               onClick={() =>
                                 setReorderModalState({
                                   groupKey: group.key,
@@ -1243,11 +1220,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                                 })
                               }
                             >
-                              #{itemIndex + 1}
+                              #{displayRank}
                             </button>
                           ) : (
-                            <span className="rank-badge" aria-label="Position 1 of 1">
-                              #1
+                            <span className="rank-badge" aria-label="Global rank #1 of 1">
+                              #{displayRank}
                             </span>
                           )}
                           {canReorder && (
@@ -1430,7 +1407,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                             className="btn-icon-subtle"
                             disabled={isBusy || itemIndex === 0}
                             aria-label={`Move ${item.name} to top of ${group.label}`}
-                            title="Move to top"
+                            title={
+                              groupBy === 'none'
+                                ? 'Move to #1 overall'
+                                : `Move to top of ${group.label}`
+                            }
                             onClick={() => handleQuickMoveEdge(group, item, itemIndex, 'top')}
                           >
                             <svg
@@ -1454,7 +1435,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                             className="btn-icon-subtle"
                             disabled={isBusy || itemIndex === group.items.length - 1}
                             aria-label={`Move ${item.name} to bottom of ${group.label}`}
-                            title="Move to bottom"
+                            title={
+                              groupBy === 'none'
+                                ? `Move to #${totalGlobalCount} overall`
+                                : `Move to bottom of ${group.label}`
+                            }
                             onClick={() => handleQuickMoveEdge(group, item, itemIndex, 'bottom')}
                           >
                             <svg
@@ -1486,6 +1471,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
 
       <WatchlistReorderModal
         group={reorderModalGroup}
+        globalOrderedIds={globalOrderedIds}
         initialFocusItemId={reorderModalState?.focusItemId ?? null}
         filterNote={reorderModalFilterNote}
         onClose={() => setReorderModalState(null)}

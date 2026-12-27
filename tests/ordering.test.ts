@@ -4,11 +4,14 @@ import {
   computeBatchReorderedIds,
   computeEdgeAutoScrollDelta,
   computeQuickEdgeRankValue,
+  extractGlobalOrderedIds,
   mergeReorderedSubset,
   moveItemToEdge,
   parseSortRankInput,
+  projectGroupsWithGlobalOrder,
   reorderArray,
 } from '../src/domain/ordering';
+import type { WatchlistGroup, WatchlistItemView } from '../src/domain/types';
 
 function makeEntries(ranks: Array<[string, string]>): BatchRankEntry[] {
   return ranks.map(([id, rawRank], originalIndex) => ({
@@ -243,5 +246,73 @@ describe('computeEdgeAutoScrollDelta', () => {
     expect(gentle).toBeGreaterThan(0);
     expect(fast).toBeGreaterThan(gentle);
     expect(clamped).toBeCloseTo(800 * 0.016, 5);
+  });
+});
+
+function makeStubItem(id: string, globalRank?: number): WatchlistItemView {
+  return {
+    id,
+    titleId: `t-${id}`,
+    tmdbId: 1,
+    mediaType: 'series',
+    name: `Show ${id}`,
+    releaseYear: 2026,
+    releaseDate: '2026-01-01',
+    overviewShort: null,
+    posterPath: null,
+    genres: ['Drama'],
+    voteAverage: 8,
+    voteCount: 100,
+    state: 'queued',
+    userRating: null,
+    providerOverrideId: null,
+    providerOverrideName: null,
+    notes: null,
+    seasonId: null,
+    seasonNumber: 1,
+    episodeCount: 8,
+    premiereDate: null,
+    finaleDate: null,
+    dateConfidence: null,
+    partSummary: null,
+    seasonStatus: null,
+    lastCheckedAt: null,
+    lastChangedAt: null,
+    availability: [],
+    score: { score: 75, reasons: [], modelVersion: 'v1-det' },
+    globalRank,
+    addedAt: '2026-12-20T00:00:00Z',
+    updatedAt: '2026-12-20T00:00:00Z',
+  };
+}
+
+describe('extractGlobalOrderedIds & projectGroupsWithGlobalOrder', () => {
+  it('extracts deduplicated global order and re-projects all groups including multi-service items', () => {
+    const groups: WatchlistGroup[] = [
+      {
+        key: 'hulu',
+        label: 'Hulu',
+        items: [makeStubItem('a', 1), makeStubItem('c', 3), makeStubItem('d', 4)],
+      },
+      {
+        key: 'netflix',
+        label: 'Netflix',
+        items: [makeStubItem('b', 2), makeStubItem('d', 4)],
+      },
+    ];
+
+    expect(extractGlobalOrderedIds(groups)).toEqual(['a', 'b', 'c', 'd']);
+
+    // Move multi-service item 'd' from global #4 to #1
+    const projected = projectGroupsWithGlobalOrder(groups, ['d', 'a', 'b', 'c']);
+    expect(projected[0]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['d', 1],
+      ['a', 2],
+      ['c', 4],
+    ]);
+    expect(projected[1]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['d', 1],
+      ['b', 3],
+    ]);
   });
 });

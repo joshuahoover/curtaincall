@@ -560,25 +560,12 @@ describe('custom per-group sort order', () => {
       availability: dualAvail,
     });
 
-    const customOrder = new Map<string, Map<string, number>>([
-      [
-        'disney_plus',
-        new Map([
-          ['w-b', 0],
-          ['w-a', 1],
-        ]),
-      ],
-      [
-        'hulu',
-        new Map([
-          ['w-c', 0],
-          ['w-b', 1],
-          ['w-a', 2],
-        ]),
-      ],
+    const customOrder = new Map<string, number>([
+      ['w-b', 0],
+      ['w-a', 1],
     ]);
 
-    const groups = groupWatchlistItems([a, b, c], {
+    const serviceGroups = groupWatchlistItems([a, b, c], {
       groupBy: 'service',
       sort: 'custom',
       includeAddons: false,
@@ -587,15 +574,104 @@ describe('custom per-group sort order', () => {
       customOrder,
     });
 
-    expect(groups.find((g) => g.key === 'disney_plus')?.items.map((i) => i.id)).toEqual([
+    // Global order applies across both service groups (unranked w-c follows by score)
+    expect(serviceGroups.find((g) => g.key === 'disney_plus')?.items.map((i) => i.id)).toEqual([
       'w-b',
       'w-a',
       'w-c',
     ]);
-    expect(groups.find((g) => g.key === 'hulu')?.items.map((i) => i.id)).toEqual([
-      'w-c',
+    expect(serviceGroups.find((g) => g.key === 'hulu')?.items.map((i) => i.id)).toEqual([
       'w-b',
       'w-a',
+      'w-c',
+    ]);
+    expect(
+      serviceGroups.find((g) => g.key === 'disney_plus')?.items.map((i) => i.globalRank),
+    ).toEqual([1, 2, 3]);
+
+    // groupBy='none' produces one deduplicated All Titles group with the same global ranks
+    const ungrouped = groupWatchlistItems([a, b, c], {
+      groupBy: 'none',
+      sort: 'custom',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+      customOrder,
+    });
+    expect(ungrouped).toHaveLength(1);
+    expect(ungrouped[0]?.key).toBe('all');
+    expect(ungrouped[0]?.label).toBe('All Titles');
+    expect(ungrouped[0]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-b', 1],
+      ['w-a', 2],
+      ['w-c', 3],
+    ]);
+  });
+
+  it('preserves global rank numbers inside service groups and filters cleanly under groupBy=none', () => {
+    const huluOnly = makeItem({
+      id: 'w-hulu',
+      name: 'Hulu Pick',
+      score: { score: 90, reasons: [], modelVersion: 'v1-det' },
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const netflix1 = makeItem({
+      id: 'w-nf-1',
+      name: 'Netflix One',
+      score: { score: 70, reasons: [], modelVersion: 'v1-det' },
+    });
+    const netflix2 = makeItem({
+      id: 'w-nf-2',
+      name: 'Netflix Two',
+      score: { score: 60, reasons: [], modelVersion: 'v1-det' },
+    });
+
+    const customOrder = new Map<string, number>([
+      ['w-nf-2', 0],
+      ['w-hulu', 1],
+      ['w-nf-1', 2],
+    ]);
+
+    const serviceGroups = groupWatchlistItems([huluOnly, netflix1, netflix2], {
+      groupBy: 'service',
+      sort: 'custom',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+      customOrder,
+    });
+    expect(serviceGroups.find((g) => g.key === 'netflix')?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-nf-2', 1],
+      ['w-nf-1', 3],
+    ]);
+    expect(serviceGroups.find((g) => g.key === 'hulu')?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-hulu', 2],
+    ]);
+
+    const ungrouped = groupWatchlistItems([huluOnly, netflix1, netflix2], {
+      groupBy: 'none',
+      sort: 'custom',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+      customOrder,
+    });
+    const filtered = filterWatchlistGroupsByProvider(ungrouped, 'netflix', {
+      groupBy: 'none',
+      includeAddons: false,
+    });
+    expect(filtered[0]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-nf-2', 1],
+      ['w-nf-1', 3],
     ]);
   });
 
@@ -624,7 +700,11 @@ describe('custom per-group sort order', () => {
       todayNy: '2026-12-26',
     });
 
-    expect(groups[0]?.items.map((i) => i.id)).toEqual(['w-ha', 'w-hb', 'w-low']);
+    expect(groups[0]?.items.map((i) => [i.id, i.globalRank])).toEqual([
+      ['w-ha', 1],
+      ['w-hb', 2],
+      ['w-low', 3],
+    ]);
   });
 });
 
