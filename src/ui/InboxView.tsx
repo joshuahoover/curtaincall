@@ -56,6 +56,14 @@ export function InboxView({ refreshSignal, onApproved }: InboxViewProps) {
 
       {loading ? (
         <p className="card-meta">Loading inbox…</p>
+      ) : error && items.length === 0 ? (
+        <div className="empty-state">
+          <h3>Could not load inbox</h3>
+          <p>There was a problem fetching your inbox. Please try again.</p>
+          <button type="button" className="btn btn-primary" onClick={() => void loadInbox()}>
+            Retry
+          </button>
+        </div>
       ) : items.length === 0 ? (
         <div className="empty-state">
           <h3>No pending suggestions</h3>

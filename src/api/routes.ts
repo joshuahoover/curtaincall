@@ -655,7 +655,10 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
   // GET /api/preferences
   app.get('/api/preferences', async (c) => {
     const repo = new Repository(c.env.DB);
-    const prefs = await repo.listPreferences();
+    const [prefs, seedTitleMap] = await Promise.all([
+      repo.listPreferences(),
+      repo.listSeedPreferenceTitles(),
+    ]);
 
     const seedTitles: Array<{
       id: string;
@@ -669,7 +672,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
     for (const p of prefs) {
       if (p.pref_type === 'seed_title') {
-        const title = await repo.getTitleById(p.value);
+        const title = seedTitleMap.get(p.value);
         if (title) {
           seedTitles.push({
             id: p.id,

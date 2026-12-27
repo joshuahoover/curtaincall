@@ -279,4 +279,77 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     const created = (await createRes.json()) as { source: { source_type: string } };
     expect(created.source.source_type).toBe('web_page');
   });
+
+  it('loads large watchlists with constant D1 queries instead of N+1 queries', async () => {
+    const nowIso = '2026-12-26T12:00:00Z';
+    const stmts: D1PreparedStatement[] = [];
+
+    for (let i = 1; i <= 60; i++) {
+      const isSeries = i % 2 === 0;
+      const titleId = `title-${i}`;
+      const seasonId = isSeries ? `season-${i}` : null;
+      const wlId = `wl-${i}`;
+      const availId = `avail-${i}`;
+
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, release_date, overview_short, genres_json, vote_average, vote_count, sync_status, last_checked_at, created_at)
+           VALUES (?, ?, ?, ?, 2026, '2026-06-01', NULL, '["Drama"]', 7.5, 200, 'ok', ?, ?)`,
+        ).bind(titleId, isSeries ? 'series' : 'movie', 50000 + i, `Bulk Title ${i}`, nowIso, nowIso),
+      );
+
+      if (seasonId) {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO seasons (id, title_id, season_number, episode_count, premiere_date, finale_date, date_confidence, part_summary, status, sync_status, last_checked_at, next_check_at)
+             VALUES (?, ?, 1, 8, '2026-12-01', '2027-01-19', 'confirmed', NULL, 'airing', 'ok', ?, '2026-12-27T12:00:00Z')`,
+          ).bind(seasonId, titleId, nowIso),
+        );
+      }
+
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO availability (id, title_id, season_id, provider_id, region, monetization_type, availability_scope, sync_status, miss_count, last_verified_at)
+           VALUES (?, ?, ?, 'netflix', 'US', 'subscription_base', ?, 'ok', 0, ?)`,
+        ).bind(availId, titleId, seasonId, isSeries ? 'season' : 'movie', nowIso),
+      );
+
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+           VALUES (?, ?, ?, 'queued', NULL, NULL, NULL, ?, ?)`,
+        ).bind(wlId, titleId, seasonId, nowIso, nowIso),
+      );
+    }
+
+    await env.DB.batch(stmts);
+
+    let prepareCount = 0;
+    const countingDb = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (...args: Parameters<D1Database['prepare']>) => {
+            prepareCount += 1;
+            return target.prepare(...args);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const listRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?groupBy=service&sort=score', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      makeTestEnv({ DB: countingDb }),
+    );
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      groups: Array<{ items: unknown[] }>;
+    };
+    const totalItems = listJson.groups.reduce((sum, g) => sum + g.items.length, 0);
+    expect(totalItems).toBe(60);
+    // Constant query count (5 in listWatchlistJoined + 5 in getScoringContext = 10), never scaling with N
+    expect(prepareCount).toBeLessThanOrEqual(12);
+  });
 });

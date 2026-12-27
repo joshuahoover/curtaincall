@@ -200,6 +200,14 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
 
       {loading ? (
         <p className="card-meta">Loading watchlist…</p>
+      ) : error && groups.length === 0 ? (
+        <div className="empty-state">
+          <h3>Could not load watchlist</h3>
+          <p>There was a problem fetching your watchlist. Please try again.</p>
+          <button type="button" className="btn btn-primary" onClick={() => void loadData()}>
+            Retry
+          </button>
+        </div>
       ) : groups.length === 0 ? (
         <div className="empty-state">
           <h3>Your watchlist is empty</h3>

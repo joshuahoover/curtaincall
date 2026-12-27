@@ -600,28 +600,92 @@ export class Repository {
   }
 
   async listWatchlistJoined(includeInactive: boolean): Promise<WatchlistJoinedRow[]> {
-    const whereClause = includeInactive ? '' : `WHERE w.state IN ('queued', 'watching')`;
+    const activeFilter = includeInactive ? '' : `WHERE w.state IN ('queued', 'watching')`;
+    const existsFilter = includeInactive ? '' : `AND w.state IN ('queued', 'watching')`;
+
     const { results: items } = await this.db
-      .prepare(`SELECT * FROM watchlist_items w ${whereClause} ORDER BY w.added_at DESC`)
+      .prepare(`SELECT * FROM watchlist_items w ${activeFilter} ORDER BY w.added_at DESC`)
       .all<WatchlistItemRecord>();
 
-    const providers = await this.listProviders();
+    if (items.length === 0) {
+      return [];
+    }
+
+    const [providers, titlesRes, seasonsRes, availRes] = await Promise.all([
+      this.listProviders(),
+      this.db
+        .prepare(
+          `SELECT t.*
+           FROM titles t
+           WHERE EXISTS (
+             SELECT 1 FROM watchlist_items w
+             WHERE w.title_id = t.id ${existsFilter}
+           )`,
+        )
+        .all<TitleRecord>(),
+      this.db
+        .prepare(
+          `SELECT s.*
+           FROM seasons s
+           WHERE EXISTS (
+             SELECT 1 FROM watchlist_items w
+             WHERE (w.season_id = s.id OR w.title_id = s.title_id) ${existsFilter}
+           )
+           ORDER BY s.title_id ASC, s.season_number DESC`,
+        )
+        .all<SeasonRecord>(),
+      this.db
+        .prepare(
+          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+           FROM availability a
+           JOIN providers p ON p.id = a.provider_id
+           WHERE a.region = 'US'
+             AND EXISTS (
+               SELECT 1 FROM watchlist_items w
+               WHERE w.title_id = a.title_id ${existsFilter}
+             )`,
+        )
+        .all<AvailabilityWithProvider & { provider_is_addon_int: number }>(),
+    ]);
+
     const providerMap = new Map(providers.map((p) => [p.id, p]));
+    const titleMap = new Map(titlesRes.results.map((t) => [t.id, t]));
+
+    const seasonById = new Map<string, SeasonRecord>();
+    const latestSeasonByTitleId = new Map<string, SeasonRecord>();
+    for (const s of seasonsRes.results) {
+      seasonById.set(s.id, s);
+      if (!latestSeasonByTitleId.has(s.title_id)) {
+        latestSeasonByTitleId.set(s.title_id, s);
+      }
+    }
+
+    const availByKey = new Map<string, AvailabilityWithProvider[]>();
+    for (const row of availRes.results) {
+      const key = `${row.title_id}|${row.season_id ?? ''}`;
+      let list = availByKey.get(key);
+      if (!list) {
+        list = [];
+        availByKey.set(key, list);
+      }
+      list.push({
+        ...row,
+        provider_is_addon: row.provider_is_addon_int === 1,
+      });
+    }
 
     const rows: WatchlistJoinedRow[] = [];
     for (const item of items) {
-      const title = await this.getTitleById(item.title_id);
+      const title = titleMap.get(item.title_id);
       if (!title) continue;
       const season =
         item.season_id !== null
-          ? await this.getSeasonById(item.season_id)
+          ? (seasonById.get(item.season_id) ?? null)
           : title.media_type === 'series'
-            ? await this.getLatestSeasonForTitle(title.id)
+            ? (latestSeasonByTitleId.get(title.id) ?? null)
             : null;
-      const avail = await this.listAvailabilityForTarget(
-        title.id,
-        title.media_type === 'series' ? (season?.id ?? null) : null,
-      );
+      const availKey = `${title.id}|${title.media_type === 'series' ? (season?.id ?? '') : ''}`;
+      const avail = availByKey.get(availKey) ?? [];
       const overrideName =
         item.provider_override_id !== null
           ? (providerMap.get(item.provider_override_id)?.canonical_name ?? null)
@@ -657,9 +721,28 @@ export class Repository {
       .bind(nowIso, limit)
       .all<SeasonRecord>();
 
+    if (results.length === 0) {
+      return [];
+    }
+
+    const { results: titles } = await this.db
+      .prepare(
+        `SELECT DISTINCT t.*
+         FROM titles t
+         JOIN seasons s ON s.title_id = t.id
+         WHERE s.next_check_at <= ?
+           AND (
+             EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = s.title_id AND w.state IN ('queued', 'watching'))
+             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = s.title_id AND m.review_status = 'pending')
+           )`,
+      )
+      .bind(nowIso)
+      .all<TitleRecord>();
+    const titleMap = new Map(titles.map((t) => [t.id, t]));
+
     const out: Array<{ season: SeasonRecord; title: TitleRecord }> = [];
     for (const season of results) {
-      const title = await this.getTitleById(season.title_id);
+      const title = titleMap.get(season.title_id);
       if (title) out.push({ season, title });
     }
     return out;
@@ -844,21 +927,89 @@ export class Repository {
       .bind(status)
       .all<SourceMentionRecord>();
 
+    if (mentions.length === 0) {
+      return [];
+    }
+
+    const [sources, titlesRes, seasonsRes, availRes] = await Promise.all([
+      this.listSources(),
+      this.db
+        .prepare(
+          `SELECT t.*
+           FROM titles t
+           WHERE EXISTS (
+             SELECT 1 FROM source_mentions m
+             WHERE m.title_id = t.id AND m.review_status = ?
+           )`,
+        )
+        .bind(status)
+        .all<TitleRecord>(),
+      this.db
+        .prepare(
+          `SELECT s.*
+           FROM seasons s
+           WHERE EXISTS (
+             SELECT 1 FROM source_mentions m
+             WHERE (m.season_id = s.id OR m.title_id = s.title_id) AND m.review_status = ?
+           )
+           ORDER BY s.title_id ASC, s.season_number DESC`,
+        )
+        .bind(status)
+        .all<SeasonRecord>(),
+      this.db
+        .prepare(
+          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+           FROM availability a
+           JOIN providers p ON p.id = a.provider_id
+           WHERE a.region = 'US'
+             AND EXISTS (
+               SELECT 1 FROM source_mentions m
+               WHERE m.title_id = a.title_id AND m.review_status = ?
+             )`,
+        )
+        .bind(status)
+        .all<AvailabilityWithProvider & { provider_is_addon_int: number }>(),
+    ]);
+
+    const sourceMap = new Map(sources.map((s) => [s.id, s]));
+    const titleMap = new Map(titlesRes.results.map((t) => [t.id, t]));
+
+    const seasonById = new Map<string, SeasonRecord>();
+    const latestSeasonByTitleId = new Map<string, SeasonRecord>();
+    for (const s of seasonsRes.results) {
+      seasonById.set(s.id, s);
+      if (!latestSeasonByTitleId.has(s.title_id)) {
+        latestSeasonByTitleId.set(s.title_id, s);
+      }
+    }
+
+    const availByKey = new Map<string, AvailabilityWithProvider[]>();
+    for (const row of availRes.results) {
+      const key = `${row.title_id}|${row.season_id ?? ''}`;
+      let list = availByKey.get(key);
+      if (!list) {
+        list = [];
+        availByKey.set(key, list);
+      }
+      list.push({
+        ...row,
+        provider_is_addon: row.provider_is_addon_int === 1,
+      });
+    }
+
     const rows: InboxJoinedRow[] = [];
     for (const mention of mentions) {
-      const source = await this.getSourceById(mention.source_id);
-      const title = await this.getTitleById(mention.title_id);
+      const source = sourceMap.get(mention.source_id);
+      const title = titleMap.get(mention.title_id);
       if (!source || !title) continue;
       const season =
         mention.season_id !== null
-          ? await this.getSeasonById(mention.season_id)
+          ? (seasonById.get(mention.season_id) ?? null)
           : title.media_type === 'series'
-            ? await this.getLatestSeasonForTitle(title.id)
+            ? (latestSeasonByTitleId.get(title.id) ?? null)
             : null;
-      const availability = await this.listAvailabilityForTarget(
-        title.id,
-        title.media_type === 'series' ? (season?.id ?? null) : null,
-      );
+      const availKey = `${title.id}|${title.media_type === 'series' ? (season?.id ?? '') : ''}`;
+      const availability = availByKey.get(availKey) ?? [];
       rows.push({ mention, source, title, season, availability });
     }
     return rows;
@@ -871,6 +1022,18 @@ export class Repository {
       .prepare('SELECT * FROM taste_preferences ORDER BY created_at DESC')
       .all<TastePreferenceRecord>();
     return results;
+  }
+
+  async listSeedPreferenceTitles(): Promise<Map<string, TitleRecord>> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT t.*
+         FROM titles t
+         JOIN taste_preferences tp ON tp.value = t.id
+         WHERE tp.pref_type = 'seed_title'`,
+      )
+      .all<TitleRecord>();
+    return new Map(results.map((t) => [t.id, t]));
   }
 
   async addPreference(
@@ -912,78 +1075,80 @@ export class Repository {
     dismissedGenreCounts: Map<string, number>;
     sourceTrustByTitleId: Map<string, { sourceName: string; trustWeight: number }>;
   }> {
-    const prefs = await this.listPreferences();
+    const [prefs, seedTitleRowsRes, highRatedRes, dismissedRowsRes, trustRowsRes] =
+      await Promise.all([
+        this.listPreferences(),
+        this.db
+          .prepare(
+            `SELECT t.genres_json
+             FROM taste_preferences tp
+             JOIN titles t ON t.id = tp.value
+             WHERE tp.pref_type = 'seed_title'`,
+          )
+          .all<{ genres_json: string }>(),
+        this.db
+          .prepare(
+            `SELECT t.genres_json
+             FROM watchlist_items w
+             JOIN titles t ON t.id = w.title_id
+             WHERE w.user_rating >= 4`,
+          )
+          .all<{ genres_json: string }>(),
+        this.db
+          .prepare(
+            `SELECT t.genres_json
+             FROM watchlist_items w
+             JOIN titles t ON t.id = w.title_id
+             WHERE w.state = 'dismissed'
+             UNION ALL
+             SELECT t.genres_json
+             FROM source_mentions m
+             JOIN titles t ON t.id = m.title_id
+             WHERE m.review_status = 'dismissed'`,
+          )
+          .all<{ genres_json: string }>(),
+        this.db
+          .prepare(
+            `SELECT m.title_id, s.name AS source_name, s.trust_weight
+             FROM source_mentions m
+             JOIN sources s ON s.id = m.source_id
+             WHERE s.enabled = 1 AND m.review_status IN ('pending', 'approved')`,
+          )
+          .all<TitleSourceTrustRow>(),
+      ]);
+
     const positiveGenres = new Set<string>();
     const explicitAvoidGenres = new Set<string>();
-    const seedTitleIds: string[] = [];
 
     for (const p of prefs) {
       if (p.pref_type === 'genre_like') {
         positiveGenres.add(p.value);
       } else if (p.pref_type === 'genre_avoid') {
         explicitAvoidGenres.add(p.value);
-      } else if (p.pref_type === 'seed_title') {
-        seedTitleIds.push(p.value);
       }
     }
 
-    // Hydrated seed title genres from D1 (zero external calls)
-    for (const titleId of seedTitleIds) {
-      const t = await this.getTitleById(titleId);
-      if (!t) continue;
-      for (const g of parseGenresJson(t.genres_json)) {
-        positiveGenres.add(g);
-      }
-    }
-
-    // Positively rated watchlist items (user_rating >= 4)
-    const { results: highRated } = await this.db
-      .prepare(
-        `SELECT t.genres_json
-         FROM watchlist_items w
-         JOIN titles t ON t.id = w.title_id
-         WHERE w.user_rating >= 4`,
-      )
-      .all<{ genres_json: string }>();
-    for (const row of highRated) {
+    for (const row of seedTitleRowsRes.results) {
       for (const g of parseGenresJson(row.genres_json)) {
         positiveGenres.add(g);
       }
     }
 
-    // Dismissed items (watchlist dismissed + inbox mentions dismissed)
+    for (const row of highRatedRes.results) {
+      for (const g of parseGenresJson(row.genres_json)) {
+        positiveGenres.add(g);
+      }
+    }
+
     const dismissedGenreCounts = new Map<string, number>();
-    const { results: dismissedRows } = await this.db
-      .prepare(
-        `SELECT t.genres_json
-         FROM watchlist_items w
-         JOIN titles t ON t.id = w.title_id
-         WHERE w.state = 'dismissed'
-         UNION ALL
-         SELECT t.genres_json
-         FROM source_mentions m
-         JOIN titles t ON t.id = m.title_id
-         WHERE m.review_status = 'dismissed'`,
-      )
-      .all<{ genres_json: string }>();
-    for (const row of dismissedRows) {
+    for (const row of dismissedRowsRes.results) {
       for (const g of parseGenresJson(row.genres_json)) {
         dismissedGenreCounts.set(g, (dismissedGenreCounts.get(g) ?? 0) + 1);
       }
     }
 
-    // Enabled citing sources with pending/approved mentions
-    const { results: trustRows } = await this.db
-      .prepare(
-        `SELECT m.title_id, s.name AS source_name, s.trust_weight
-         FROM source_mentions m
-         JOIN sources s ON s.id = m.source_id
-         WHERE s.enabled = 1 AND m.review_status IN ('pending', 'approved')`,
-      )
-      .all<TitleSourceTrustRow>();
-
     const sourceTrustByTitleId = new Map<string, { sourceName: string; trustWeight: number }>();
-    for (const row of trustRows) {
+    for (const row of trustRowsRes.results) {
       const cur = sourceTrustByTitleId.get(row.title_id);
       if (!cur || row.trust_weight > cur.trustWeight) {
         sourceTrustByTitleId.set(row.title_id, {
