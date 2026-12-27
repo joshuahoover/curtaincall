@@ -4,11 +4,13 @@ import type {
   MediaType,
   ReviewStatus,
   SearchResult,
+  SharedWatchlistResponse,
   SortOption,
   SourceRecord,
   SourceType,
   TitlePreview,
   WatchlistGroup,
+  WatchlistShareInfo,
   WatchlistState,
   WatchlistViewPreferences,
 } from '../domain/types';
@@ -153,6 +155,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(preferences),
     });
+  },
+
+  getOrCreateWatchlistShare(): Promise<WatchlistShareInfo> {
+    return requestJson('/api/watchlist/share', {
+      method: 'POST',
+    });
+  },
+
+  getSharedWatchlist(token: string): Promise<SharedWatchlistResponse> {
+    return requestJson(`/api/shared/watchlist/${encodeURIComponent(token)}`);
   },
 
   getInbox(status: ReviewStatus = 'pending'): Promise<{ items: InboxItem[] }> {

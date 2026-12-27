@@ -11,6 +11,8 @@ import {
   MetadataAdapter,
   PrefType,
   ReviewStatus,
+  SharedWatchlistItemView,
+  SharedWatchlistResponse,
   SortOption,
   SourceAdapter,
   SourceType,
@@ -72,6 +74,45 @@ function parseBoolParam(val: string | undefined, fallback = false): boolean {
   return val === 'true' || val === '1';
 }
 
+const SHARE_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+
+function generateShareToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function resolveSharedProvider(
+  item: WatchlistItemView,
+): { providerName: string | null; providerLogoPath: string | null } {
+  if (item.providerOverrideName) {
+    return {
+      providerName: item.providerOverrideName,
+      providerLogoPath: item.providerOverrideLogoPath ?? null,
+    };
+  }
+
+  const active = item.availability.filter(
+    (a) => a.syncStatus !== 'removed' && a.monetizationType !== 'rent_buy_excluded',
+  );
+  const preferred =
+    active.find(
+      (a) => a.monetizationType === 'subscription_base' || a.monetizationType === 'free_with_ads',
+    ) ?? active[0];
+
+  if (!preferred) {
+    return { providerName: null, providerLogoPath: null };
+  }
+  return {
+    providerName: preferred.providerName,
+    providerLogoPath: preferred.providerLogoPath ?? null,
+  };
+}
+
 export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
   const getTmdb = (env: Env) =>
@@ -82,7 +123,128 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
   // Unauthenticated health probe
   app.get('/health', (c) => c.json({ ok: true }));
 
-  // Auth + CSRF middleware on all /api/* routes
+  // Unauthenticated read-only shared watchlist endpoint (token-gated)
+  app.get('/api/shared/watchlist/:token', async (c) => {
+    const token = c.req.param('token');
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+
+    if (!SHARE_TOKEN_REGEX.test(token)) {
+      return c.json(apiError('Shared watchlist not found', 'NOT_FOUND'), 404);
+    }
+
+    const repo = new Repository(c.env.DB);
+    const share = await repo.getWatchlistShare();
+    if (!share || share.token !== token) {
+      return c.json(apiError('Shared watchlist not found', 'NOT_FOUND'), 404);
+    }
+
+    const [rows, scoringCtx, customOrder] = await Promise.all([
+      repo.listWatchlistJoined(true),
+      repo.getScoringContext(),
+      repo.getWatchlistOrder(),
+    ]);
+
+    const itemViews: WatchlistItemView[] = rows.map((row) => {
+      const genres = parseGenresJson(row.title.genres_json);
+      const score = computeDeterministicScore({
+        genres,
+        voteAverage: row.title.vote_average,
+        voteCount: row.title.vote_count,
+        positiveGenres: scoringCtx.positiveGenres,
+        explicitAvoidGenres: scoringCtx.explicitAvoidGenres,
+        dismissedGenreCounts: scoringCtx.dismissedGenreCounts,
+        citingSource: scoringCtx.sourceTrustByTitleId.get(row.title.id) ?? null,
+      });
+
+      return {
+        id: row.watchlist.id,
+        titleId: row.title.id,
+        tmdbId: row.title.tmdb_id,
+        mediaType: row.title.media_type,
+        name: row.title.name,
+        releaseYear: row.title.release_year,
+        releaseDate: row.title.release_date,
+        overviewShort: row.title.overview_short,
+        posterPath: row.title.poster_path,
+        genres,
+        voteAverage: row.title.vote_average,
+        voteCount: row.title.vote_count,
+        state: row.watchlist.state,
+        userRating: row.watchlist.user_rating,
+        providerOverrideId: row.watchlist.provider_override_id,
+        providerOverrideName: row.providerOverrideName,
+        providerOverrideLogoPath: row.providerOverrideLogoPath,
+        notes: row.watchlist.notes,
+        seasonId: row.season?.id ?? null,
+        seasonNumber: row.season?.season_number ?? null,
+        episodeCount: row.season?.episode_count ?? null,
+        premiereDate: row.season?.premiere_date ?? null,
+        finaleDate: row.season?.finale_date ?? null,
+        dateConfidence: row.season?.date_confidence ?? null,
+        partSummary: row.season?.part_summary ?? null,
+        seasonStatus: row.season?.status ?? null,
+        lastCheckedAt: row.season?.last_checked_at ?? row.title.last_checked_at,
+        lastChangedAt: row.season?.last_changed_at ?? row.title.last_changed_at,
+        availability: row.availability.map((a) => ({
+          providerId: a.provider_id,
+          providerName: a.provider_name,
+          providerLogoPath: a.provider_logo_path ?? null,
+          monetizationType: a.monetization_type,
+          availabilityScope: a.availability_scope,
+          syncStatus: a.sync_status,
+          lastVerifiedAt: a.last_verified_at,
+        })),
+        score,
+        addedAt: row.watchlist.added_at,
+        updatedAt: row.watchlist.updated_at,
+      };
+    });
+
+    const groups = groupWatchlistItems(itemViews, {
+      groupBy: 'none',
+      sort: 'custom',
+      includeAddons: true,
+      includeRentBuy: false,
+      todayNy: getTodayNewYork(getNow()),
+      customOrder,
+    });
+
+    const ranked = groups[0]?.items ?? [];
+    let updatedAt = share.createdAt;
+    for (const item of ranked) {
+      if (item.updatedAt > updatedAt) {
+        updatedAt = item.updatedAt;
+      }
+    }
+
+    const items: SharedWatchlistItemView[] = ranked.map((item, idx) => {
+      const { providerName, providerLogoPath } = resolveSharedProvider(item);
+      return {
+        rank: item.globalRank ?? idx + 1,
+        tmdbId: item.tmdbId,
+        mediaType: item.mediaType,
+        name: item.name,
+        releaseYear: item.releaseYear,
+        posterPath: item.posterPath,
+        genres: item.genres,
+        state: item.state,
+        userRating: item.userRating,
+        notes: item.notes,
+        seasonNumber: item.seasonNumber,
+        seasonStatus: item.seasonStatus,
+        finaleDate: item.finaleDate,
+        dateConfidence: item.dateConfidence,
+        providerName,
+        providerLogoPath,
+      };
+    });
+
+    const payload: SharedWatchlistResponse = { items, updatedAt };
+    return c.json(payload);
+  });
+
+  // Auth + CSRF middleware on all other /api/* routes
   app.use('/api/*', createAuthMiddleware(deps.jwtVerifier ?? defaultJwtVerifier));
 
   // GET /api/providers
@@ -530,6 +692,16 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     );
 
     return c.json({ preferences });
+  });
+
+  // POST /api/watchlist/share (idempotent: returns existing token or creates a new one)
+  app.post('/api/watchlist/share', async (c) => {
+    const repo = new Repository(c.env.DB);
+    const share = await repo.getOrCreateWatchlistShare(
+      generateShareToken(),
+      getNow().toISOString(),
+    );
+    return c.json(share);
   });
 
   // PATCH /api/watchlist/:id

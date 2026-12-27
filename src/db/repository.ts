@@ -20,6 +20,7 @@ import {
   TitleRecord,
   UpstreamProvider,
   WatchlistItemRecord,
+  WatchlistShareInfo,
   WatchlistState,
   WatchlistViewPreferences,
 } from '../domain/types';
@@ -1273,6 +1274,40 @@ export class Repository {
       .run();
 
     return { ...prefs };
+  }
+
+  // --- Watchlist Share ---
+
+  async getWatchlistShare(): Promise<WatchlistShareInfo | null> {
+    const row = await this.db
+      .prepare('SELECT share_token, created_at FROM watchlist_shares WHERE id = 1')
+      .first<{ share_token: string; created_at: string }>();
+
+    if (!row) return null;
+    return {
+      token: row.share_token,
+      sharePath: `/share/${row.share_token}`,
+      createdAt: row.created_at,
+    };
+  }
+
+  async getOrCreateWatchlistShare(
+    candidateToken: string,
+    nowIso: string,
+  ): Promise<WatchlistShareInfo> {
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO watchlist_shares (id, share_token, created_at)
+         VALUES (1, ?, ?)`,
+      )
+      .bind(candidateToken, nowIso)
+      .run();
+
+    const saved = await this.getWatchlistShare();
+    if (!saved) {
+      throw new Error('Failed to create or load watchlist share token');
+    }
+    return saved;
   }
 
   // --- Taste Preferences & Scoring Context ---

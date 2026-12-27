@@ -377,6 +377,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     groupKey: string;
     focusItemId: string | null;
   } | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
 
   const hasLoadedRef = useRef(false);
   const requestSeqRef = useRef(0);
@@ -390,6 +393,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const lastAutoScrollTsRef = useRef<number>(0);
   const gridRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const announceTimerRef = useRef<number | null>(null);
+  const shareTimerRef = useRef<number | null>(null);
   const ignoringBlurRef = useRef(false);
   const ratingSeqRef = useRef<Map<string, number>>(new Map());
 
@@ -1178,6 +1182,58 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       ? `Filtered to ${selectedProviderLabel}.`
       : undefined;
 
+  const copyShareText = useCallback(async (url: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        return true;
+      }
+    } catch {
+      // Fall through to legacy fallback
+    }
+    return false;
+  }, []);
+
+  const markShareCopied = useCallback(() => {
+    setShareCopied(true);
+    if (shareTimerRef.current !== null) {
+      window.clearTimeout(shareTimerRef.current);
+    }
+    shareTimerRef.current = window.setTimeout(() => {
+      setShareCopied(false);
+      shareTimerRef.current = null;
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleShareWatchlist = async () => {
+    setShareBusy(true);
+    setError(null);
+    try {
+      const share = await api.getOrCreateWatchlistShare();
+      const fullUrl = `${window.location.origin}${share.sharePath}`;
+      setShareUrl(fullUrl);
+      const copied = await copyShareText(fullUrl);
+      if (copied) {
+        markShareCopied();
+        announce('Share link copied to clipboard.');
+      } else {
+        announce('Share link ready to copy.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create share link');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   return (
     <section aria-label="Watchlist">
       <div className="toolbar">
@@ -1241,7 +1297,69 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           />
           Show completed / dropped
         </label>
+
+        <button
+          type="button"
+          className="btn btn-sm toolbar-share-btn"
+          disabled={shareBusy}
+          onClick={() => void handleShareWatchlist()}
+        >
+          {shareCopied ? 'Link Copied!' : shareBusy ? 'Preparing…' : 'Share'}
+        </button>
       </div>
+
+      {shareUrl && (
+        <div className="status-banner info share-banner" role="status">
+          <span className="share-banner-label">
+            {shareCopied ? 'Copied read-only link:' : 'Read-only share link:'}
+          </span>
+          <input
+            type="text"
+            className="share-url-input"
+            value={shareUrl}
+            readOnly
+            aria-label="Read-only watchlist share URL"
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              void copyShareText(shareUrl).then((ok) => {
+                if (ok) markShareCopied();
+              });
+            }}
+          >
+            {shareCopied ? 'Copied' : 'Copy'}
+          </button>
+          <a
+            href={shareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm share-open-link"
+          >
+            Open
+          </a>
+          <button
+            type="button"
+            className="btn-icon-subtle"
+            aria-label="Dismiss share link"
+            onClick={() => {
+              setShareUrl(null);
+              setShareCopied(false);
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+      )}
 
       <p className="visually-hidden" role="status" aria-live="polite">
         {liveStatus}

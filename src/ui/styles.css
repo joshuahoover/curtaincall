@@ -1384,6 +1384,151 @@ dialog.reorder-dialog {
   pointer-events: none;
 }
 
+.toolbar-share-btn {
+  margin-left: auto;
+}
+
+.share-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.share-banner-label {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.share-url-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.84rem;
+}
+
+.share-open-link {
+  text-decoration: none;
+}
+
+.shared-header {
+  justify-content: space-between;
+}
+
+.shared-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.shared-updated {
+  white-space: nowrap;
+}
+
+.shared-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.shared-card {
+  padding: 14px;
+}
+
+.shared-card-layout {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.shared-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shared-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shared-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.shared-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.shared-card-rating {
+  display: flex;
+  align-items: center;
+}
+
+.star-rating-readonly .star-rating-control {
+  pointer-events: none;
+}
+
+.shared-card-notes {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.badge-info {
+  background: var(--info-bg);
+  color: var(--info-text);
+  border-color: transparent;
+}
+
+.badge-muted {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+
+@media (max-width: 560px) {
+  .toolbar-share-btn {
+    margin-left: 0;
+  }
+
+  .shared-card-layout {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .shared-card-layout .rank-badge {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
 .app-footer {
   border-top: 1px solid var(--border);
   padding: 16px 0 24px;

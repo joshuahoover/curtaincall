@@ -4,15 +4,32 @@ import { WatchlistView } from './WatchlistView';
 import { InboxView } from './InboxView';
 import { SettingsView } from './SettingsView';
 import { QuickAddModal } from './QuickAddModal';
+import { SharedWatchlistView } from './SharedWatchlistView';
 
 type Tab = 'watchlist' | 'inbox' | 'settings';
 
+function getSharedTokenFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/share\/([^/]+)\/?$/);
+  if (!match || !match[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
+  const sharedToken = getSharedTokenFromPath();
   const [tab, setTab] = useState<Tab>('watchlist');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+
+  if (sharedToken) {
+    return <SharedWatchlistView token={sharedToken} />;
+  }
 
   const bumpRefresh = () => setRefreshSignal((n) => n + 1);
 

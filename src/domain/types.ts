@@ -284,6 +284,36 @@ export interface WatchlistGroup {
   items: WatchlistItemView[];
 }
 
+export interface WatchlistShareInfo {
+  token: string;
+  sharePath: string;
+  createdAt: string;
+}
+
+export interface SharedWatchlistItemView {
+  rank: number;
+  tmdbId: number;
+  mediaType: MediaType;
+  name: string;
+  releaseYear: number | null;
+  posterPath: string | null;
+  genres: string[];
+  state: WatchlistState;
+  userRating: number | null;
+  notes: string | null;
+  seasonNumber: number | null;
+  seasonStatus: SeasonStatus | null;
+  finaleDate: string | null;
+  dateConfidence: DateConfidence | null;
+  providerName: string | null;
+  providerLogoPath: string | null;
+}
+
+export interface SharedWatchlistResponse {
+  items: SharedWatchlistItemView[];
+  updatedAt: string;
+}
+
 export interface SearchResult {
   tmdbId: number;
   mediaType: MediaType;

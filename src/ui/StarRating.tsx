@@ -52,6 +52,28 @@ function computeHalfStarFromPointer(el: HTMLElement, clientX: number): number {
   return Math.min(5, Math.max(0.5, Math.ceil(fraction * 10) / 2));
 }
 
+export function ReadOnlyStarRating({ value }: { value: number }) {
+  const clamped = Math.min(5, Math.max(0, value));
+  const fillPercent = `${(clamped / 5) * 100}%`;
+  return (
+    <div
+      className="star-rating star-rating-readonly"
+      role="img"
+      aria-label={`Rated ${formatRatingText(clamped)}`}
+    >
+      <div className="star-rating-control">
+        <StarRow filled={false} />
+        <div className="star-rating-fill-clip" style={{ width: fillPercent }} aria-hidden="true">
+          <StarRow filled />
+        </div>
+      </div>
+      <span className="star-rating-value" aria-hidden="true">
+        {formatRatingShort(clamped)}
+      </span>
+    </div>
+  );
+}
+
 export function StarRating({ value, disabled = false, label, onChange }: StarRatingProps) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);

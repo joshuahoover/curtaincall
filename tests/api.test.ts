@@ -18,6 +18,7 @@ async function clearMutableTables() {
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM preferred_providers'),
+    env.DB.prepare('DELETE FROM watchlist_shares'),
   ]);
 }
 
@@ -858,5 +859,118 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     await expect(
       env.DB.prepare(`UPDATE watchlist_items SET user_rating = 3.3 WHERE id = 'w-rate'`).run(),
     ).rejects.toThrow();
+  });
+
+  it('creates an unguessable share link behind auth and serves a public read-only ranked list with all statuses, ratings, and notes', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+    };
+
+    // Creating a share link requires authentication
+    const unauthShare = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/share', { method: 'POST' }),
+      testEnv,
+    );
+    expect(unauthShare.status).toBe(401);
+
+    // Seed titles across multiple statuses with ratings and notes
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, genres_json, created_at)
+         VALUES
+           ('t-1', 'series', 101, 'Queued Show', 2024, '["Drama"]', '2026-12-01T00:00:00Z'),
+           ('t-2', 'movie', 102, 'Completed Film', 2023, '["Sci-Fi"]', '2026-12-02T00:00:00Z'),
+           ('t-3', 'series', 103, 'Dropped Series', 2022, '["Comedy"]', '2026-12-03T00:00:00Z'),
+           ('t-4', 'movie', 104, 'Watching Film', 2025, '["Thriller"]', '2026-12-04T00:00:00Z')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO watchlist_items (id, title_id, state, user_rating, notes, added_at, updated_at)
+         VALUES
+           ('w-1', 't-1', 'queued', NULL, 'Recommended by friend', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z'),
+           ('w-2', 't-2', 'completed', 4.5, 'Amazing ending', '2026-12-02T00:00:00Z', '2026-12-12T00:00:00Z'),
+           ('w-3', 't-3', 'dropped', 1.5, NULL, '2026-12-03T00:00:00Z', '2026-12-11T00:00:00Z'),
+           ('w-4', 't-4', 'watching', 4.0, 'Halfway through', '2026-12-04T00:00:00Z', '2026-12-15T00:00:00Z')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO watchlist_order (watchlist_item_id, position, updated_at)
+         VALUES
+           ('w-2', 0, '2026-12-15T00:00:00Z'),
+           ('w-4', 1, '2026-12-15T00:00:00Z'),
+           ('w-1', 2, '2026-12-15T00:00:00Z'),
+           ('w-3', 3, '2026-12-15T00:00:00Z')`,
+      ),
+    ]);
+
+    // First POST creates a long URL-safe token
+    const createRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/share', {
+        method: 'POST',
+        headers: authHeaders,
+      }),
+      testEnv,
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as {
+      token: string;
+      sharePath: string;
+      createdAt: string;
+    };
+    expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(created.sharePath).toBe(`/share/${created.token}`);
+
+    // Second POST is idempotent and returns the same token
+    const repeatRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/share', {
+        method: 'POST',
+        headers: authHeaders,
+      }),
+      testEnv,
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeated = (await repeatRes.json()) as { token: string };
+    expect(repeated.token).toBe(created.token);
+
+    // Malformed or unknown tokens return 404 without auth
+    const badToken = await app.fetch(
+      new Request('https://app.example.com/api/shared/watchlist/short'),
+      testEnv,
+    );
+    expect(badToken.status).toBe(404);
+
+    const wrongToken = await app.fetch(
+      new Request(`https://app.example.com/api/shared/watchlist/${'a'.repeat(43)}`),
+      testEnv,
+    );
+    expect(wrongToken.status).toBe(404);
+
+    // Valid token works without any JWT header
+    const publicRes = await app.fetch(
+      new Request(`https://app.example.com/api/shared/watchlist/${created.token}`),
+      testEnv,
+    );
+    expect(publicRes.status).toBe(200);
+    expect(publicRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(publicRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+
+    const shared = (await publicRes.json()) as {
+      items: Array<{
+        rank: number;
+        name: string;
+        state: string;
+        userRating: number | null;
+        notes: string | null;
+      }>;
+      updatedAt: string;
+    };
+
+    expect(shared.updatedAt).toBe('2026-12-26T12:00:00.000Z');
+    expect(shared.items.map((item) => [item.rank, item.name, item.state, item.userRating, item.notes])).toEqual([
+      [1, 'Completed Film', 'completed', 4.5, 'Amazing ending'],
+      [2, 'Watching Film', 'watching', 4.0, 'Halfway through'],
+      [3, 'Queued Show', 'queued', null, 'Recommended by friend'],
+      [4, 'Dropped Series', 'dropped', 1.5, null],
+    ]);
   });
 });
