@@ -38,11 +38,6 @@ function confidenceBadgeClass(conf: DateConfidence | null): string {
   return 'badge';
 }
 
-function formatShortDate(iso: string | null): string {
-  if (!iso) return '—';
-  return iso.slice(0, 10);
-}
-
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
 function TitleThumbnail({
@@ -340,6 +335,17 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                   providers,
                   includeAddons,
                 );
+                const isConfirmedEnd =
+                  item.mediaType === 'series' &&
+                  item.dateConfidence === 'confirmed' &&
+                  Boolean(item.finaleDate);
+                const showConfidenceBadge =
+                  item.mediaType === 'series' &&
+                  Boolean(item.dateConfidence) &&
+                  !isConfirmedEnd;
+                const showSeriesFallback = hasSeriesFallback && !item.providerOverrideName;
+                const hasBadges =
+                  showConfidenceBadge || Boolean(item.partSummary) || showSeriesFallback;
 
                 return (
                   <article className="card" key={`${group.key}-${item.id}`}>
@@ -354,6 +360,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                               : 'Movie'}
                             {item.releaseYear ? ` · ${item.releaseYear}` : ''}
                           </div>
+                          {isConfirmedEnd && (
+                            <div className="card-ended">
+                              Latest season ended {item.finaleDate}
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="card-top-right">
@@ -366,43 +377,55 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                         <span className="score-pill" title="Deterministic fit score (0–100)">
                           {item.score.score}
                         </span>
+                        <button
+                          type="button"
+                          className="btn-icon-danger"
+                          disabled={isBusy}
+                          aria-label={`Remove ${item.name}`}
+                          title={`Remove ${item.name}`}
+                          onClick={() => void handleDelete(item.id)}
+                        >
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 6h18" />
+                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                            <path d="M10 11v6" />
+                            <path d="M14 11v6" />
+                          </svg>
+                        </button>
                       </div>
                     </div>
 
-                    <div className="badge-row">
-                      {item.mediaType === 'series' && item.dateConfidence && (
-                        <span className={confidenceBadgeClass(item.dateConfidence)}>
-                          {formatConfidenceLabel(item.dateConfidence)}
-                          {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
-                        </span>
-                      )}
-                      {item.partSummary && (
-                        <span className="badge badge-warn">{item.partSummary}</span>
-                      )}
-                      {hasSeriesFallback && !item.providerOverrideName && (
-                        <span className="badge" title="TMDB lacked season-level provider data">
-                          Series-level availability
-                        </span>
-                      )}
-                    </div>
+                    {hasBadges && (
+                      <div className="badge-row">
+                        {showConfidenceBadge && (
+                          <span className={confidenceBadgeClass(item.dateConfidence)}>
+                            {formatConfidenceLabel(item.dateConfidence)}
+                            {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
+                          </span>
+                        )}
+                        {item.partSummary && (
+                          <span className="badge badge-warn">{item.partSummary}</span>
+                        )}
+                        {showSeriesFallback && (
+                          <span className="badge" title="TMDB lacked season-level provider data">
+                            Series-level availability
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {item.notes && <div className="card-meta">Note: {item.notes}</div>}
-
-                    <div className="card-meta">
-                      Checked: {formatShortDate(item.lastCheckedAt)}
-                      {item.lastChangedAt ? ` · Changed: ${formatShortDate(item.lastChangedAt)}` : ''}
-                    </div>
-
-                    <details className="score-details">
-                      <summary>Score breakdown ({item.score.modelVersion})</summary>
-                      <ul>
-                        {item.score.reasons.map((r, idx) => (
-                          <li key={idx}>
-                            <strong>{r.delta >= 0 ? `+${r.delta}` : r.delta}</strong>: {r.detail}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
 
                     <div className="card-controls">
                       <select
@@ -455,15 +478,6 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                           </option>
                         ))}
                       </select>
-
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={isBusy}
-                        onClick={() => void handleDelete(item.id)}
-                      >
-                        Remove
-                      </button>
                     </div>
                   </article>
                 );
