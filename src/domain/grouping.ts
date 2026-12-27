@@ -15,6 +15,7 @@ export interface GroupingOptions {
   includeAddons: boolean;
   includeRentBuy: boolean;
   todayNy: string;
+  customOrder?: Map<string, Map<string, number>>;
 }
 
 const END_DATE_BUCKET_ORDER: EndDateBucket[] = [
@@ -146,8 +147,21 @@ export function sortItems(
   sort: SortOption,
   includeAddons: boolean,
   includeRentBuy: boolean,
+  customPositions?: Map<string, number>,
 ): WatchlistItemView[] {
   return [...items].sort((a, b) => {
+    if (sort === 'custom') {
+      const aPos = customPositions?.get(a.id);
+      const bPos = customPositions?.get(b.id);
+      if (aPos !== undefined && bPos !== undefined && aPos !== bPos) {
+        return aPos - bPos;
+      }
+      if (aPos !== undefined && bPos === undefined) return -1;
+      if (aPos === undefined && bPos !== undefined) return 1;
+      if (b.score.score !== a.score.score) return b.score.score - a.score.score;
+      return a.name.localeCompare(b.name);
+    }
+
     if (sort === 'score') {
       if (b.score.score !== a.score.score) return b.score.score - a.score.score;
       return a.name.localeCompare(b.name);
@@ -216,7 +230,13 @@ export function groupByService(
     .map(([key, val]) => ({
       key,
       label: val.label,
-      items: sortItems(val.items, options.sort, options.includeAddons, options.includeRentBuy),
+      items: sortItems(
+        val.items,
+        options.sort,
+        options.includeAddons,
+        options.includeRentBuy,
+        options.customOrder?.get(key),
+      ),
     }));
 }
 
@@ -247,6 +267,7 @@ export function groupByEndDate(
         options.sort,
         options.includeAddons,
         options.includeRentBuy,
+        options.customOrder?.get(bucket),
       ),
     }),
   );

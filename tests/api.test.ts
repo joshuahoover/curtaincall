@@ -352,4 +352,164 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     // Constant query count (5 in listWatchlistJoined + 5 in getScoringContext = 10), never scaling with N
     expect(prepareCount).toBeLessThanOrEqual(12);
   });
+
+  it('persists custom per-group watchlist order and applies it by default', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+    const nowIso = '2026-12-26T12:00:00Z';
+
+    // Seed 3 movies on both netflix and hulu
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, release_date, overview_short, genres_json, vote_average, vote_count, sync_status, last_checked_at, last_changed_at, next_check_at, created_at)
+         VALUES
+           ('t-1', 'movie', 1001, 'Alpha', 2026, '2026-01-01', NULL, '["Drama"]', 9.0, 100, 'ok', ?, NULL, ?, ?),
+           ('t-2', 'movie', 1002, 'Beta', 2026, '2026-01-01', NULL, '["Drama"]', 7.0, 100, 'ok', ?, NULL, ?, ?),
+           ('t-3', 'movie', 1003, 'Gamma', 2026, '2026-01-01', NULL, '["Drama"]', 8.0, 100, 'ok', ?, NULL, ?, ?)`,
+      ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
+      env.DB.prepare(
+        `INSERT INTO availability (id, title_id, season_id, provider_id, region, monetization_type, availability_scope, sync_status, miss_count, last_verified_at)
+         VALUES
+           ('a-1n', 't-1', NULL, 'netflix', 'US', 'subscription_base', 'movie', 'ok', 0, ?),
+           ('a-2n', 't-2', NULL, 'netflix', 'US', 'subscription_base', 'movie', 'ok', 0, ?),
+           ('a-3n', 't-3', NULL, 'netflix', 'US', 'subscription_base', 'movie', 'ok', 0, ?),
+           ('a-1h', 't-1', NULL, 'hulu', 'US', 'subscription_base', 'movie', 'ok', 0, ?),
+           ('a-2h', 't-2', NULL, 'hulu', 'US', 'subscription_base', 'movie', 'ok', 0, ?),
+           ('a-3h', 't-3', NULL, 'hulu', 'US', 'subscription_base', 'movie', 'ok', 0, ?)`,
+      ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
+      env.DB.prepare(
+        `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+         VALUES
+           ('w-1', 't-1', NULL, 'queued', NULL, NULL, NULL, ?, ?),
+           ('w-2', 't-2', NULL, 'queued', NULL, NULL, NULL, ?, ?),
+           ('w-3', 't-3', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
+      ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
+    ]);
+
+    // Invalid group_by rejected
+    const badGroup = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ group_by: 'invalid', group_key: 'netflix', item_ids: ['w-1'] }),
+      }),
+      testEnv,
+    );
+    expect(badGroup.status).toBe(400);
+
+    // Unknown watchlist item ID rejected
+    const badItem = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ group_by: 'service', group_key: 'netflix', item_ids: ['w-missing'] }),
+      }),
+      testEnv,
+    );
+    expect(badItem.status).toBe(400);
+
+    // Save different order for netflix vs hulu
+    const saveNetflix = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          group_by: 'service',
+          group_key: 'netflix',
+          item_ids: ['w-2', 'w-3', 'w-1'],
+        }),
+      }),
+      testEnv,
+    );
+    expect(saveNetflix.status).toBe(200);
+
+    const saveHulu = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          group_by: 'service',
+          group_key: 'hulu',
+          item_ids: ['w-3', 'w-1', 'w-2'],
+        }),
+      }),
+      testEnv,
+    );
+    expect(saveHulu.status).toBe(200);
+
+    // GET /api/watchlist without explicit sort param applies custom order by default
+    const defaultRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?groupBy=service', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(defaultRes.status).toBe(200);
+    const defaultJson = (await defaultRes.json()) as {
+      groups: Array<{ key: string; items: Array<{ id: string }> }>;
+    };
+    expect(defaultJson.groups.find((g) => g.key === 'netflix')?.items.map((i) => i.id)).toEqual([
+      'w-2',
+      'w-3',
+      'w-1',
+    ]);
+    expect(defaultJson.groups.find((g) => g.key === 'hulu')?.items.map((i) => i.id)).toEqual([
+      'w-3',
+      'w-1',
+      'w-2',
+    ]);
+
+    // Subset reorder on netflix (only w-1 and w-2 visible) swaps their slots while keeping w-3 in slot 1
+    const subsetRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          group_by: 'service',
+          group_key: 'netflix',
+          item_ids: ['w-1', 'w-2'],
+        }),
+      }),
+      testEnv,
+    );
+    expect(subsetRes.status).toBe(200);
+    const subsetJson = (await subsetRes.json()) as { item_ids: string[] };
+    expect(subsetJson.item_ids).toEqual(['w-1', 'w-3', 'w-2']);
+
+    // Score sort still overrides custom order when explicitly chosen
+    const scoreRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?groupBy=service&sort=score', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    const scoreJson = (await scoreRes.json()) as {
+      groups: Array<{ key: string; items: Array<{ id: string }> }>;
+    };
+    expect(scoreJson.groups.find((g) => g.key === 'netflix')?.items.map((i) => i.id)).toEqual([
+      'w-1',
+      'w-3',
+      'w-2',
+    ]);
+
+    // Cross-origin PUT is rejected by CSRF protection
+    const csrfRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: { ...authHeaders, Origin: 'https://evil.example.com' },
+        body: JSON.stringify({
+          group_by: 'service',
+          group_key: 'netflix',
+          item_ids: ['w-1', 'w-2'],
+        }),
+      }),
+      testEnv,
+    );
+    expect(csrfRes.status).toBe(403);
+  });
 });
+

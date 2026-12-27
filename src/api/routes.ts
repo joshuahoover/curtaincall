@@ -100,11 +100,16 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
   // GET /api/watchlist (pure DB read, zero external calls)
   app.get('/api/watchlist', async (c) => {
     const groupByRaw = c.req.query('groupBy') ?? 'service';
-    const sortRaw = c.req.query('sort') ?? 'score';
+    const sortRaw = c.req.query('sort') ?? 'custom';
     if (groupByRaw !== 'service' && groupByRaw !== 'end_date') {
       return c.json(apiError('Invalid groupBy parameter', 'VALIDATION_ERROR'), 400);
     }
-    if (sortRaw !== 'score' && sortRaw !== 'end_date' && sortRaw !== 'service') {
+    if (
+      sortRaw !== 'custom' &&
+      sortRaw !== 'score' &&
+      sortRaw !== 'end_date' &&
+      sortRaw !== 'service'
+    ) {
       return c.json(apiError('Invalid sort parameter', 'VALIDATION_ERROR'), 400);
     }
 
@@ -115,9 +120,12 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     const includeInactive = parseBoolParam(c.req.query('includeInactive'), false);
 
     const repo = new Repository(c.env.DB);
-    const [rows, scoringCtx] = await Promise.all([
+    const [rows, scoringCtx, customOrder] = await Promise.all([
       repo.listWatchlistJoined(includeInactive),
       repo.getScoringContext(),
+      sort === 'custom'
+        ? repo.getWatchlistGroupOrder(groupBy)
+        : Promise.resolve(undefined),
     ]);
 
     const itemViews: WatchlistItemView[] = rows.map((row) => {
@@ -182,6 +190,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       includeAddons,
       includeRentBuy,
       todayNy: getTodayNewYork(getNow()),
+      customOrder,
     });
 
     return c.json({ groups });
@@ -353,6 +362,59 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     }
 
     return c.json({ item: result.item }, result.status === 'created' ? 201 : 200);
+  });
+
+  // PUT /api/watchlist/order
+  app.put('/api/watchlist/order', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const groupBy = body.group_by;
+    if (groupBy !== 'service' && groupBy !== 'end_date') {
+      return c.json(apiError("group_by must be 'service' or 'end_date'", 'VALIDATION_ERROR'), 400);
+    }
+
+    const groupKey = typeof body.group_key === 'string' ? body.group_key.trim() : '';
+    if (!groupKey) {
+      return c.json(apiError('group_key must be a non-empty string', 'VALIDATION_ERROR'), 400);
+    }
+
+    if (
+      !Array.isArray(body.item_ids) ||
+      body.item_ids.some((id) => typeof id !== 'string' || id.trim() === '')
+    ) {
+      return c.json(
+        apiError('item_ids must be an array of non-empty watchlist item IDs', 'VALIDATION_ERROR'),
+        400,
+      );
+    }
+
+    const itemIds = body.item_ids.map((id) => (id as string).trim());
+    const repo = new Repository(c.env.DB);
+    const missingId = await repo.findMissingWatchlistItemId(itemIds);
+    if (missingId !== null) {
+      return c.json(
+        apiError(`Unknown watchlist item ID: ${missingId}`, 'VALIDATION_ERROR'),
+        400,
+      );
+    }
+
+    const savedIds = await repo.saveWatchlistGroupOrder(
+      groupBy,
+      groupKey,
+      itemIds,
+      getNow().toISOString(),
+    );
+
+    return c.json({
+      group_by: groupBy,
+      group_key: groupKey,
+      item_ids: savedIds,
+    });
   });
 
   // PATCH /api/watchlist/:id

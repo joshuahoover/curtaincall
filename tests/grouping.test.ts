@@ -519,4 +519,110 @@ describe('filterWatchlistGroupsByProvider', () => {
   });
 });
 
+describe('custom per-group sort order', () => {
+  it('applies independent custom orders per service group and falls back to score for unordered items', () => {
+    const dualAvail = [
+      {
+        providerId: 'disney_plus',
+        providerName: 'Disney+',
+        monetizationType: 'subscription_base' as const,
+        availabilityScope: 'season' as const,
+        syncStatus: 'ok' as const,
+        lastVerifiedAt: '2026-12-26T00:00:00Z',
+      },
+      {
+        providerId: 'hulu',
+        providerName: 'Hulu',
+        monetizationType: 'subscription_base' as const,
+        availabilityScope: 'season' as const,
+        syncStatus: 'ok' as const,
+        lastVerifiedAt: '2026-12-26T00:00:00Z',
+      },
+    ];
 
+    const a = makeItem({
+      id: 'w-a',
+      name: 'Alpha',
+      score: { score: 90, reasons: [], modelVersion: 'v1-det' },
+      availability: dualAvail,
+    });
+    const b = makeItem({
+      id: 'w-b',
+      name: 'Beta',
+      score: { score: 70, reasons: [], modelVersion: 'v1-det' },
+      availability: dualAvail,
+    });
+    const c = makeItem({
+      id: 'w-c',
+      name: 'Gamma',
+      score: { score: 80, reasons: [], modelVersion: 'v1-det' },
+      availability: dualAvail,
+    });
+
+    const customOrder = new Map<string, Map<string, number>>([
+      [
+        'disney_plus',
+        new Map([
+          ['w-b', 0],
+          ['w-a', 1],
+        ]),
+      ],
+      [
+        'hulu',
+        new Map([
+          ['w-c', 0],
+          ['w-b', 1],
+          ['w-a', 2],
+        ]),
+      ],
+    ]);
+
+    const groups = groupWatchlistItems([a, b, c], {
+      groupBy: 'service',
+      sort: 'custom',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+      customOrder,
+    });
+
+    expect(groups.find((g) => g.key === 'disney_plus')?.items.map((i) => i.id)).toEqual([
+      'w-b',
+      'w-a',
+      'w-c',
+    ]);
+    expect(groups.find((g) => g.key === 'hulu')?.items.map((i) => i.id)).toEqual([
+      'w-c',
+      'w-b',
+      'w-a',
+    ]);
+  });
+
+  it('falls back to score desc then name asc when no custom order exists', () => {
+    const low = makeItem({
+      id: 'w-low',
+      name: 'Alpha',
+      score: { score: 50, reasons: [], modelVersion: 'v1-det' },
+    });
+    const highB = makeItem({
+      id: 'w-hb',
+      name: 'Beta',
+      score: { score: 85, reasons: [], modelVersion: 'v1-det' },
+    });
+    const highA = makeItem({
+      id: 'w-ha',
+      name: 'aardvark',
+      score: { score: 85, reasons: [], modelVersion: 'v1-det' },
+    });
+
+    const groups = groupWatchlistItems([low, highB, highA], {
+      groupBy: 'service',
+      sort: 'custom',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(groups[0]?.items.map((i) => i.id)).toEqual(['w-ha', 'w-hb', 'w-low']);
+  });
+});

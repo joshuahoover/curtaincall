@@ -43,7 +43,7 @@ export type ApiErrorCode =
   | 'INTERNAL_ERROR';
 
 export type GroupByOption = 'service' | 'end_date';
-export type SortOption = 'score' | 'end_date' | 'service';
+export type SortOption = 'custom' | 'score' | 'end_date' | 'service';
 
 export type EndDateBucket =
   | 'Ready Now (Complete)'

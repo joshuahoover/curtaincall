@@ -123,6 +123,17 @@ export const api = {
     });
   },
 
+  saveWatchlistGroupOrder(body: {
+    group_by: GroupByOption;
+    group_key: string;
+    item_ids: string[];
+  }): Promise<{ group_by: GroupByOption; group_key: string; item_ids: string[] }> {
+    return requestJson('/api/watchlist/order', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
   getInbox(status: ReviewStatus = 'pending'): Promise<{ items: InboxItem[] }> {
     return requestJson(`/api/inbox?status=${encodeURIComponent(status)}`);
   },

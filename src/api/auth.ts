@@ -62,7 +62,7 @@ export function createAuthMiddleware(
     const url = c.req.url;
 
     // CSRF protection on mutating requests
-    if (method === 'POST' || method === 'PATCH' || method === 'DELETE') {
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
       const origin = c.req.header('Origin');
       if (origin) {
         let reqOrigin: string;
@@ -79,7 +79,7 @@ export function createAuthMiddleware(
         }
       }
 
-      if (method === 'POST' || method === 'PATCH') {
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
         const contentLen = c.req.header('Content-Length');
         const hasBody = contentLen !== undefined && contentLen !== '0';
         const contentType = c.req.header('Content-Type') ?? '';
