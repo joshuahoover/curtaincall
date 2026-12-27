@@ -13,7 +13,7 @@ interface WatchlistReorderModalProps {
   initialFocusItemId: string | null;
   filterNote?: string;
   onClose: () => void;
-  onApply: (groupLabel: string, orderedGlobalIds: string[]) => Promise<boolean>;
+  onApply: (groupLabel: string, orderedGlobalIds: string[]) => Promise<string | null>;
 }
 
 function buildInitialRanks(
@@ -296,12 +296,12 @@ export function WatchlistReorderModal({
     setSaving(true);
     setSubmitError(null);
     try {
-      const ok = await onApply(group.label, result.orderedIds);
-      if (ok) {
+      const errorMessage = await onApply(group.label, result.orderedIds);
+      if (errorMessage === null) {
         setShowDiscardConfirm(false);
         dialogRef.current?.close();
       } else {
-        setSubmitError('Could not save the new order. Please try again.');
+        setSubmitError(errorMessage || 'Could not save the new order. Please try again.');
       }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to save custom order');

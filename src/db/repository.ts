@@ -681,12 +681,25 @@ export class Repository {
   async findMissingWatchlistItemId(ids: string[]): Promise<string | null> {
     if (ids.length === 0) return null;
     const unique = [...new Set(ids)];
-    const placeholders = unique.map(() => '?').join(', ');
-    const { results } = await this.db
-      .prepare(`SELECT id FROM watchlist_items WHERE id IN (${placeholders})`)
-      .bind(...unique)
-      .all<{ id: string }>();
-    const found = new Set(results.map((r) => r.id));
+    const chunkSize = 90;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmts.push(
+        this.db
+          .prepare(`SELECT id FROM watchlist_items WHERE id IN (${placeholders})`)
+          .bind(...chunk),
+      );
+    }
+
+    const batchResults = await this.db.batch<{ id: string }>(stmts);
+    const found = new Set<string>();
+    for (const res of batchResults) {
+      for (const row of res.results) {
+        found.add(row.id);
+      }
+    }
     for (const id of unique) {
       if (!found.has(id)) return id;
     }

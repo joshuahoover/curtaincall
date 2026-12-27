@@ -461,7 +461,8 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       orderedGlobalIds: string[],
       previousGroups: WatchlistGroup[],
       switchToCustomSort: boolean,
-    ): Promise<boolean> => {
+    ): Promise<string | null> => {
+      const previousSort = sort;
       setError(null);
       if (switchToCustomSort) {
         skipNextLoadRef.current = true;
@@ -469,15 +470,20 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       }
       try {
         await api.saveWatchlistOrder(orderedGlobalIds);
-        return true;
+        return null;
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to save custom order';
         groupsRef.current = previousGroups;
         setGroups(previousGroups);
-        setError(err instanceof Error ? err.message : 'Failed to save custom order');
-        return false;
+        if (switchToCustomSort) {
+          skipNextLoadRef.current = true;
+          setSort(previousSort);
+        }
+        setError(message);
+        return message;
       }
     },
-    [],
+    [sort],
   );
 
   const commitGlobalOrderIds = useCallback(
@@ -485,13 +491,13 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       nextGlobalIds: string[],
       announcement: string,
       options?: { groupKey?: string; releasedCardEl?: HTMLElement | null },
-    ): Promise<boolean> => {
+    ): Promise<string | null> => {
       const previousGroups = groupsRef.current;
       const currentGlobalIds = extractGlobalOrderedIds(previousGroups);
       const orderChanged =
         nextGlobalIds.length !== currentGlobalIds.length ||
         nextGlobalIds.some((id, idx) => id !== currentGlobalIds[idx]);
-      if (!orderChanged) return Promise.resolve(true);
+      if (!orderChanged) return Promise.resolve(null);
 
       const gridEl = options?.groupKey
         ? (gridRefs.current.get(options.groupKey) ?? null)
@@ -578,7 +584,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   );
 
   const handleApplyBatchOrder = useCallback(
-    (groupLabel: string, orderedGlobalIds: string[]): Promise<boolean> => {
+    (groupLabel: string, orderedGlobalIds: string[]): Promise<string | null> => {
       return commitGlobalOrderIds(
         orderedGlobalIds,
         `Updated global watchlist order from ${groupLabel}.`,

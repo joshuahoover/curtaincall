@@ -338,4 +338,49 @@ describe('Repository (Miniflare D1)', () => {
     expect(reactivated.status).toBe('reactivated');
     expect(reactivated.item.provider_override_id).toBe('netflix');
   });
+
+  it('validates and saves global watchlist order with more than 100 items', async () => {
+    const repo = new Repository(env.DB);
+    const nowIso = '2026-12-27T00:00:00Z';
+    const count = 120;
+    const stmts: D1PreparedStatement[] = [];
+    const ids: string[] = [];
+
+    for (let i = 1; i <= count; i++) {
+      const titleId = `t-bulk-${i}`;
+      const wlId = `w-bulk-${i}`;
+      ids.push(wlId);
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO titles (
+             id, media_type, tmdb_id, name, release_year, release_date,
+             overview_short, poster_path, genres_json, vote_average, vote_count,
+             sync_status, last_checked_at, last_changed_at, next_check_at, created_at
+           ) VALUES (?, 'movie', ?, ?, 2026, '2026-01-01', NULL, NULL, '[]', 7.0, 100, 'ok', ?, ?, ?, ?)`,
+        ).bind(titleId, 900000 + i, `Bulk Title ${i}`, nowIso, nowIso, nowIso, nowIso),
+        env.DB.prepare(
+          `INSERT INTO watchlist_items (
+             id, title_id, season_id, state, notes, added_at, updated_at
+           ) VALUES (?, ?, NULL, 'queued', NULL, ?, ?)`,
+        ).bind(wlId, titleId, nowIso, nowIso),
+      );
+    }
+    await env.DB.batch(stmts);
+
+    expect(await repo.findMissingWatchlistItemId(ids)).toBeNull();
+    expect(await repo.findMissingWatchlistItemId([...ids, 'w-bulk-missing'])).toBe(
+      'w-bulk-missing',
+    );
+
+    // Move item #11 to position #1
+    const reordered = [ids[10]!, ...ids.slice(0, 10), ...ids.slice(11)];
+    const saved = await repo.saveWatchlistOrder(reordered, nowIso);
+    expect(saved).toEqual(reordered);
+
+    const orderMap = await repo.getWatchlistOrder();
+    expect(orderMap.get(ids[10]!)).toBe(0);
+    expect(orderMap.get(ids[0]!)).toBe(1);
+    expect(orderMap.get(ids[count - 1]!)).toBe(count - 1);
+  });
 });
+
