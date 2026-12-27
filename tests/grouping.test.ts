@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyEndDateBucket,
+  getSelectableProviders,
   groupWatchlistItems,
 } from '../src/domain/grouping';
 import {
@@ -216,3 +217,98 @@ describe('classifyEndDateBucket & end_date grouping', () => {
     );
   });
 });
+
+describe('getSelectableProviders', () => {
+  it('returns only active TMDB providers for the title, deduplicated and sorted', () => {
+    const item = makeItem({
+      availability: [
+        {
+          providerId: 'tmdb:9',
+          providerName: 'Amazon Prime Video',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'tmdb:9',
+          providerName: 'Amazon Prime Video',
+          monetizationType: 'rent_buy_excluded',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'tmdb:1796',
+          providerName: 'Netflix Standard with Ads',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'removed',
+          lastVerifiedAt: '2026-12-20T00:00:00Z',
+        },
+        {
+          providerId: 'tmdb:582',
+          providerName: 'Paramount+ Amazon Channel',
+          monetizationType: 'add_on_channel',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'tmdb:10',
+          providerName: 'Amazon Video',
+          monetizationType: 'rent_buy_excluded',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(getSelectableProviders(item)).toEqual([
+      { providerId: 'tmdb:9', providerName: 'Amazon Prime Video' },
+      { providerId: 'tmdb:10', providerName: 'Amazon Video' },
+      { providerId: 'tmdb:582', providerName: 'Paramount+ Amazon Channel' },
+    ]);
+  });
+
+  it('retains an existing provider override even if it is no longer in active availability', () => {
+    const item = makeItem({
+      providerOverrideId: 'tmdb:350',
+      providerOverrideName: 'Apple TV+',
+      availability: [
+        {
+          providerId: 'tmdb:8',
+          providerName: 'Netflix',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(getSelectableProviders(item)).toEqual([
+      { providerId: 'tmdb:350', providerName: 'Apple TV+' },
+      { providerId: 'tmdb:8', providerName: 'Netflix' },
+    ]);
+  });
+
+  it('returns an empty list when the title has no active TMDB providers and no override', () => {
+    const item = makeItem({
+      availability: [
+        {
+          providerId: 'tmdb:8',
+          providerName: 'Netflix',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'removed',
+          lastVerifiedAt: '2026-12-20T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(getSelectableProviders(item)).toEqual([]);
+  });
+});
+

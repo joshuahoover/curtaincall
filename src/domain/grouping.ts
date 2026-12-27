@@ -67,6 +67,32 @@ export function getQualifyingProviders(
   return out;
 }
 
+export function getSelectableProviders(
+  item: WatchlistItemView,
+): Array<{ providerId: string; providerName: string }> {
+  const byId = new Map<string, string>();
+
+  for (const avail of item.availability) {
+    if (avail.syncStatus === 'removed') continue;
+    if (!byId.has(avail.providerId)) {
+      byId.set(avail.providerId, avail.providerName);
+    }
+  }
+
+  // Keep an existing override selectable/visible even if TMDB no longer lists it
+  if (
+    item.providerOverrideId !== null &&
+    item.providerOverrideName !== null &&
+    !byId.has(item.providerOverrideId)
+  ) {
+    byId.set(item.providerOverrideId, item.providerOverrideName);
+  }
+
+  return [...byId.entries()]
+    .map(([providerId, providerName]) => ({ providerId, providerName }))
+    .sort((a, b) => a.providerName.localeCompare(b.providerName));
+}
+
 export function classifyEndDateBucket(
   item: WatchlistItemView,
   includeAddons: boolean,

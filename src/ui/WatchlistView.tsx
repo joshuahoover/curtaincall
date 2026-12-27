@@ -8,6 +8,7 @@ import {
   type WatchlistItemView,
   type WatchlistState,
 } from '../domain/types';
+import { getSelectableProviders } from '../domain/grouping';
 import { api, ProviderDto } from './api';
 
 interface WatchlistViewProps {
@@ -472,9 +473,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
                         }
                       >
                         <option value="">Auto provider</option>
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.canonicalName}
+                        {getSelectableProviders(item).map((p) => (
+                          <option key={p.providerId} value={p.providerId}>
+                            {p.providerName}
                           </option>
                         ))}
                       </select>
