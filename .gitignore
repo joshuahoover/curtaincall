@@ -4,4 +4,7 @@ dist/
 .dev.vars
 .DS_Store
 coverage/
+playwright-report/
+test-results/
+blob-report/
 *.log

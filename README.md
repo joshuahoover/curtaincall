@@ -10,7 +10,7 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 - **API & Auth:** Hono + Cloudflare Access RS256 JWT verification (`jose`)
 - **Frontend:** React + Vite (TypeScript)
 - **RSS/Atom:** `fast-xml-parser` with SSRF/XXE/streaming-size guards
-- **Tests:** Vitest + `@cloudflare/vitest-pool-workers` (Miniflare D1)
+- **Tests:** Vitest + `@cloudflare/vitest-pool-workers` (Miniflare D1), Playwright UI E2E tests (screenshots, video & traces)
 
 ## Local Setup
 
@@ -77,8 +77,11 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 ## Verification Commands
 
 - `npm test` — Run all unit and Miniflare D1 integration tests (zero live network calls)
+- `npm run test:ui` — Run Playwright UI E2E tests across desktop & mobile viewports, capturing screenshots, videos, and traces (first time: `npx playwright install chromium`)
+- `npm run test:ui:report` — Open the Playwright HTML report to inspect captured screenshots, `.webm` videos, and interactive traces
+- `npm run test:ui:codegen` — Record new UI tests interactively by clicking through the app
 - `npm run lint` — ESLint + `typescript-eslint`
-- `npm run typecheck` — Strict typecheck across both `tsconfig.worker.json` and `tsconfig.ui.json`
+- `npm run typecheck` — Strict typecheck across `tsconfig.worker.json`, `tsconfig.ui.json`, and `tsconfig.e2e.json`
 - `npm run build` — Full typecheck + Vite UI build (`dist/`) + `wrangler deploy --dry-run`
 
 ## Data Attribution
