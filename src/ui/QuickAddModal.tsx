@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useId, useRef, useState } from 'react';
+import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import type { SearchResult, TitlePreview } from '../domain/types';
 import { api } from './api';
+import { useTitleSearch } from './useTitleSearch';
 
 interface QuickAddModalProps {
   open: boolean;
@@ -11,14 +12,32 @@ interface QuickAddModalProps {
 export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const headingId = useId();
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
+  const searchInputId = useId();
+  const listboxId = useId();
+
   const [preview, setPreview] = useState<TitlePreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState<number>(-1);
+
+  const {
+    query,
+    setQuery,
+    results,
+    searching,
+    hasSearched,
+    searchedQuery,
+    error: searchError,
+    setError: setSearchError,
+    searchNow,
+    reset: resetSearch,
+  } = useTitleSearch({ enabled: open && !preview, limit: 8 });
+
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [results]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -69,61 +88,80 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
     if (dialog) {
       dialog.returnValue = '';
     }
-    setError(null);
+    setActionError(null);
+    setSearchError(null);
     onClose();
   };
 
-  const handleSearch = async (e: FormEvent) => {
+  const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (query.trim().length < 2) return;
-    setSearching(true);
-    setError(null);
+    setActionError(null);
     setPreview(null);
-    try {
-      const res = await api.searchTitles(query.trim());
-      setResults(res.results);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Search failed');
-    } finally {
-      setSearching(false);
-    }
+    await searchNow();
   };
 
   const handlePreview = async (item: SearchResult) => {
     setLoadingPreview(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await api.previewTitle(item.mediaType, item.tmdbId);
       setPreview(res.preview);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Preview failed');
+      setActionError(err instanceof Error ? err.message : 'Preview failed');
     } finally {
       setLoadingPreview(false);
+    }
+  };
+
+  const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || preview || results.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % results.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev <= 0 ? results.length - 1 : prev - 1));
+    } else if (e.key === 'Enter' && activeIndex >= 0 && activeIndex < results.length) {
+      e.preventDefault();
+      const selected = results[activeIndex];
+      if (selected) {
+        void handlePreview(selected);
+      }
+    } else if (e.key === 'Escape' && activeIndex >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveIndex(-1);
     }
   };
 
   const handleSave = async () => {
     if (!preview) return;
     setSaving(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.addToWatchlist({
         tmdb_id: preview.tmdbId,
         media_type: preview.mediaType,
         notes: notes.trim() || undefined,
       });
-      setQuery('');
-      setResults([]);
+      resetSearch();
       setPreview(null);
       setNotes('');
       onAdded();
       dialogRef.current?.close();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save title');
+      setActionError(err instanceof Error ? err.message : 'Failed to save title');
     } finally {
       setSaving(false);
     }
   };
+
+  const displayError = actionError ?? searchError;
+  const showSuggestions = !preview && results.length > 0;
+  const activeOptionId =
+    showSuggestions && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined;
 
   // Spread closedby="any" for progressive native light-dismiss
   const closedByProps = { closedby: 'any' } as Record<string, string>;
@@ -145,14 +183,32 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
       </div>
 
       <div className="modal-body">
-        <form className="form-row" onSubmit={(e) => void handleSearch(e)}>
+        <form className="form-row" onSubmit={(e) => void handleSearchSubmit(e)}>
+          <label htmlFor={searchInputId} className="visually-hidden">
+            Search TV series or movies
+          </label>
           <input
+            id={searchInputId}
             type="search"
             style={{ flex: 1 }}
-            placeholder="Search TV series or movies on TMDB…"
-            aria-label="Search titles"
+            placeholder="Start typing a TV series or movie…"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={showSuggestions}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (preview) setPreview(null);
+              if (actionError) setActionError(null);
+            }}
+            onKeyDown={handleInputKeyDown}
             autoFocus
             required
             minLength={2}
@@ -162,13 +218,13 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
           </button>
         </form>
 
-        {error && (
+        {displayError && (
           <div className="status-banner error" role="alert">
-            {error}
+            {displayError}
           </div>
         )}
 
-        {loadingPreview && <p className="card-meta">Loading US service & season dates…</p>}
+        {loadingPreview && <p className="card-meta">Loading US service &amp; season dates…</p>}
 
         {preview && (
           <div className="preview-box">
@@ -238,29 +294,65 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
           </div>
         )}
 
-        {!preview && results.length > 0 && (
-          <div className="source-list">
-            {results.slice(0, 8).map((r) => (
-              <div className="search-result-item" key={`${r.mediaType}-${r.tmdbId}`}>
-                <div>
-                  <strong>{r.name}</strong>
-                  <div className="card-meta">
-                    {r.mediaType === 'series' ? 'Series' : 'Movie'}
-                    {r.releaseYear ? ` · ${r.releaseYear}` : ''}
-                    {r.voteAverage ? ` · TMDB ${r.voteAverage.toFixed(1)}` : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handlePreview(r)}
-                >
-                  Preview
-                </button>
-              </div>
-            ))}
+        {!preview && (
+          <div className="visually-hidden" role="status" aria-live="polite">
+            {searching
+              ? 'Searching titles…'
+              : hasSearched && results.length > 0
+                ? `${results.length} suggestions found`
+                : hasSearched && results.length === 0
+                  ? `No titles found for ${searchedQuery}`
+                  : ''}
           </div>
         )}
+
+        {showSuggestions && (
+          <div
+            id={listboxId}
+            className="source-list"
+            role="listbox"
+            aria-label="Title suggestions"
+          >
+            {results.map((r, idx) => {
+              const isSelected = idx === activeIndex;
+              return (
+                <button
+                  key={`${r.mediaType}-${r.tmdbId}`}
+                  id={`${listboxId}-opt-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`search-result-item search-result-btn${isSelected ? ' active' : ''}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => void handlePreview(r)}
+                >
+                  <div className="search-result-info">
+                    <strong>{r.name}</strong>
+                    <div className="card-meta">
+                      {r.mediaType === 'series' ? 'Series' : 'Movie'}
+                      {r.releaseYear ? ` · ${r.releaseYear}` : ''}
+                      {r.voteAverage ? ` · TMDB ${r.voteAverage.toFixed(1)}` : ''}
+                    </div>
+                  </div>
+                  <span className="btn btn-sm">Preview</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {!preview &&
+          !searching &&
+          hasSearched &&
+          results.length === 0 &&
+          !displayError && (
+            <div className="empty-state" style={{ padding: '20px 16px' }}>
+              <p style={{ margin: 0 }}>
+                No matching titles found for &ldquo;{searchedQuery}&rdquo;. Try fewer words or
+                check the spelling.
+              </p>
+            </div>
+          )}
       </div>
     </dialog>
   );

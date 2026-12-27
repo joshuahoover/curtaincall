@@ -1,6 +1,7 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useId, useState } from 'react';
 import type { SearchResult, SourceRecord, SourceType } from '../domain/types';
 import { api, PreferencesResponse } from './api';
+import { useTitleSearch } from './useTitleSearch';
 
 interface SettingsViewProps {
   onPreferencesChanged: () => void;
@@ -11,10 +12,19 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
   const [sources, setSources] = useState<SourceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const seedSearchInputId = useId();
 
-  // Seed title search
-  const [seedQuery, setSeedQuery] = useState('');
-  const [seedResults, setSeedResults] = useState<SearchResult[]>([]);
+  const {
+    query: seedQuery,
+    setQuery: setSeedQuery,
+    results: seedResults,
+    searching: seedSearching,
+    hasSearched: seedHasSearched,
+    searchedQuery: seedSearchedQuery,
+    error: seedError,
+    searchNow: runSeedSearch,
+    reset: resetSeedSearch,
+  } = useTitleSearch({ limit: 5 });
 
   // Genre preference controls
   const [selectedLikeGenre, setSelectedLikeGenre] = useState('');
@@ -51,20 +61,14 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
     e.preventDefault();
     if (seedQuery.trim().length < 2) return;
     setError(null);
-    try {
-      const res = await api.searchTitles(seedQuery.trim());
-      setSeedResults(res.results.slice(0, 5));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Seed search failed');
-    }
+    await runSeedSearch();
   };
 
   const handleAddSeed = async (item: SearchResult) => {
     setError(null);
     try {
       await api.addSeedTitlePreference(item.tmdbId, item.mediaType);
-      setSeedResults([]);
-      setSeedQuery('');
+      resetSeedSearch();
       await loadAll();
       onPreferencesChanged();
     } catch (err) {
@@ -142,9 +146,9 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
 
   return (
     <section className="settings-grid" aria-label="Settings">
-      {error && (
+      {(error ?? seedError) && (
         <div className="status-banner error" role="alert">
-          {error}
+          {error ?? seedError}
         </div>
       )}
 
@@ -154,17 +158,25 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
           Add favorite series or movies so CurtainCall boosts titles sharing their genres.
         </p>
         <form className="form-row" onSubmit={(e) => void handleSeedSearch(e)}>
+          <label htmlFor={seedSearchInputId} className="visually-hidden">
+            Search a favorite series or movie
+          </label>
           <input
+            id={seedSearchInputId}
             type="search"
             style={{ flex: 1 }}
-            placeholder="Search a favorite series or movie…"
-            aria-label="Search seed title"
+            placeholder="Start typing a favorite series or movie…"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="search"
             value={seedQuery}
             onChange={(e) => setSeedQuery(e.target.value)}
             minLength={2}
           />
-          <button type="submit" className="btn">
-            Find
+          <button type="submit" className="btn" disabled={seedSearching}>
+            {seedSearching ? 'Finding…' : 'Find'}
           </button>
         </form>
 
@@ -189,6 +201,12 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
               </div>
             ))}
           </div>
+        )}
+
+        {!seedSearching && seedHasSearched && seedResults.length === 0 && !seedError && (
+          <p className="card-meta" role="status">
+            No matching titles found for &ldquo;{seedSearchedQuery}&rdquo;.
+          </p>
         )}
 
         <div className="chip-list">

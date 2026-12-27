@@ -79,8 +79,8 @@ export const api = {
     return requestJson(`/api/watchlist?${q.toString()}`);
   },
 
-  searchTitles(query: string): Promise<{ results: SearchResult[] }> {
-    return requestJson(`/api/titles/search?q=${encodeURIComponent(query)}`);
+  searchTitles(query: string, signal?: AbortSignal): Promise<{ results: SearchResult[] }> {
+    return requestJson(`/api/titles/search?q=${encodeURIComponent(query)}`, { signal });
   },
 
   previewTitle(

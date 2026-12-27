@@ -122,6 +122,44 @@ describe('TmdbAdapter', () => {
     const res = await adapter.searchTitles('Severance');
     expect(res.status).toBe('ok_empty');
   });
+
+  it('recovers from typos via fallback sub-queries and ranks fuzzy matches first', async () => {
+    const queriedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      queriedUrls.push(url);
+      const q = new URL(url).searchParams.get('query');
+      if (q === 'Mare of eastown') {
+        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      }
+      if (q === 'mare of') {
+        return new Response(
+          JSON.stringify({
+            results: [
+              { id: 999, media_type: 'movie', title: 'The Mare', vote_average: 5.1 },
+              {
+                id: 115004,
+                media_type: 'tv',
+                name: 'Mare of Easttown',
+                first_air_date: '2021-04-18',
+                vote_average: 8.4,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+
+    const adapter = new TmdbAdapter('test-token', mockFetch);
+    const res = await adapter.searchTitles('Mare of eastown');
+    expect(res.status).toBe('ok');
+    if (res.status !== 'ok') return;
+    expect(res.data[0]?.name).toBe('Mare of Easttown');
+    expect(res.data[0]?.tmdbId).toBe(115004);
+    expect(queriedUrls.length).toBeGreaterThan(1);
+  });
 });
 
 describe('RssSourceAdapter & SSRF/XXE guards', () => {

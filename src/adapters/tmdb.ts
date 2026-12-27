@@ -14,6 +14,7 @@ import {
   UpstreamProvider,
 } from '../domain/types';
 import { selectLatestSeason } from '../domain/dates';
+import { buildFallbackQueries, rankFuzzyResults } from '../domain/fuzzy';
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 const ADDON_NAME_REGEX = /(Amazon|Apple TV|Roku) Channel$/i;
@@ -195,11 +196,11 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
     return [...dedup.values()];
   }
 
-  async searchTitles(
+  private async searchMultiOnce(
     query: string,
     budget?: SubrequestBudget,
   ): Promise<AdapterResult<SearchResult[]>> {
-    const encoded = encodeURIComponent(query.trim());
+    const encoded = encodeURIComponent(query);
     const res = await this.tmdbGet<{ results?: TmdbSearchMultiItem[] }>(
       `/search/multi?query=${encoded}&include_adult=false&language=en-US&page=1`,
       budget,
@@ -229,6 +230,63 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
     }
 
     return mapped.length > 0 ? { status: 'ok', data: mapped } : { status: 'ok_empty' };
+  }
+
+  async searchTitles(
+    query: string,
+    budget?: SubrequestBudget,
+  ): Promise<AdapterResult<SearchResult[]>> {
+    const trimmed = query.trim();
+    const primary = await this.searchMultiOnce(trimmed, budget);
+    if (primary.status === 'ok') {
+      return { status: 'ok', data: rankFuzzyResults(trimmed, primary.data) };
+    }
+    if (primary.status !== 'ok_empty') {
+      return primary;
+    }
+
+    // Primary search returned empty (e.g. minor typo like "Mare of eastown").
+    // Expand into bounded fallback sub-queries and re-rank against the original query.
+    const fallbacks = buildFallbackQueries(trimmed);
+    if (fallbacks.length === 0) {
+      return { status: 'ok_empty' };
+    }
+
+    const fallbackResults: AdapterResult<SearchResult[]>[] = [];
+    if (budget) {
+      for (const fq of fallbacks) {
+        if (budget.remaining <= 0) break;
+        const r = await this.searchMultiOnce(fq, budget);
+        fallbackResults.push(r);
+        if (r.status === 'rate_limited') break;
+      }
+    } else {
+      fallbackResults.push(...(await Promise.all(fallbacks.map((fq) => this.searchMultiOnce(fq)))));
+    }
+
+    const combined: SearchResult[] = [];
+    let firstError: AdapterResult<SearchResult[]> | null = null;
+    let hadEmptyOrOk = false;
+
+    for (const r of fallbackResults) {
+      if (r.status === 'ok') {
+        hadEmptyOrOk = true;
+        combined.push(...r.data);
+      } else if (r.status === 'ok_empty') {
+        hadEmptyOrOk = true;
+      } else if (!firstError) {
+        firstError = r;
+      }
+    }
+
+    const ranked = rankFuzzyResults(trimmed, combined, { minScore: 0.45 });
+    if (ranked.length > 0) {
+      return { status: 'ok', data: ranked };
+    }
+    if (!hadEmptyOrOk && firstError) {
+      return firstError;
+    }
+    return { status: 'ok_empty' };
   }
 
   async fetchSeriesWithLatestSeason(
