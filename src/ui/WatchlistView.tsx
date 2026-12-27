@@ -391,6 +391,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const gridRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const announceTimerRef = useRef<number | null>(null);
   const ignoringBlurRef = useRef(false);
+  const ratingSeqRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     groupsRef.current = groups;
@@ -1052,6 +1053,22 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }
   };
 
+  const updateItemRatingLocally = useCallback((itemId: string, nextRating: number | null) => {
+    const nextGroups = groupsRef.current.map((group) => {
+      if (!group.items.some((gItem) => gItem.id === itemId)) {
+        return group;
+      }
+      return {
+        ...group,
+        items: group.items.map((gItem) =>
+          gItem.id === itemId ? { ...gItem, userRating: nextRating } : gItem,
+        ),
+      };
+    });
+    groupsRef.current = nextGroups;
+    setGroups(nextGroups);
+  }, []);
+
   const handlePatch = async (
     item: WatchlistItemView,
     patch: {
@@ -1060,6 +1077,37 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       provider_override_id?: string | null;
     },
   ) => {
+    const isRatingOnly =
+      patch.user_rating !== undefined &&
+      patch.state === undefined &&
+      patch.provider_override_id === undefined;
+
+    if (isRatingOnly) {
+      const previousRating = item.userRating;
+      const nextRating = patch.user_rating ?? null;
+      const seq = (ratingSeqRef.current.get(item.id) ?? 0) + 1;
+      ratingSeqRef.current.set(item.id, seq);
+
+      setError(null);
+      updateItemRatingLocally(item.id, nextRating);
+
+      try {
+        await api.updateWatchlistItem(item.id, patch);
+        const crossedTasteThreshold =
+          (previousRating !== null && previousRating >= 4) !==
+          (nextRating !== null && nextRating >= 4);
+        if (crossedTasteThreshold && ratingSeqRef.current.get(item.id) === seq) {
+          void loadData({ skipProviders: true });
+        }
+      } catch (err) {
+        if (ratingSeqRef.current.get(item.id) === seq) {
+          updateItemRatingLocally(item.id, previousRating);
+          setError(err instanceof Error ? err.message : 'Update failed');
+        }
+      }
+      return;
+    }
+
     setBusyId(item.id);
     setError(null);
     try {

@@ -1308,6 +1308,23 @@ dialog.reorder-dialog {
   cursor: pointer;
   appearance: none;
   background: transparent;
+  touch-action: none;
+}
+
+.star-rating-input::-webkit-slider-thumb {
+  appearance: none;
+  inline-size: calc(var(--star-size) * 0.5);
+  block-size: 100%;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.star-rating-input::-moz-range-thumb {
+  inline-size: calc(var(--star-size) * 0.5);
+  block-size: 100%;
+  border: 0;
+  background: transparent;
 }
 
 .star-rating-input:disabled {
@@ -1346,7 +1363,12 @@ dialog.reorder-dialog {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  min-width: 1.7em;
+  min-width: 2.3ch;
+  text-align: end;
+}
+
+.star-rating-value.is-empty {
+  visibility: hidden;
 }
 
 .star-rating-clear {
@@ -1354,6 +1376,12 @@ dialog.reorder-dialog {
   height: 20px;
   padding: 0;
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.star-rating-clear.is-empty {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .app-footer {
