@@ -164,13 +164,30 @@ export async function pollSourcesBatch(
     return { feedsPolled: 0, mentionsCreated: 0, tmdbLookupsUsed: 0 };
   }
 
-  const knownProviders: ProviderRecord[] = await repo.listProviders();
-  const existingTitles = await repo.listAllTitles();
-  const titleByNormName = new Map<string, { id: string; mediaType: 'series' | 'movie' }>();
-  for (const t of existingTitles) {
-    const norm = normalizeTitleForMatch(t.name);
-    if (norm) titleByNormName.set(norm, { id: t.id, mediaType: t.media_type });
-  }
+  let knownProviders: ProviderRecord[] | null = null;
+  let titleByNormName: Map<string, { id: string; mediaType: 'series' | 'movie' }> | null = null;
+  const latestSeasonIdCache = new Map<string, string | null>();
+
+  const ensureTitleIndexLoaded = async (): Promise<
+    Map<string, { id: string; mediaType: 'series' | 'movie' }>
+  > => {
+    if (titleByNormName === null) {
+      const existingTitles = await repo.listTitleMatchIndex();
+      titleByNormName = new Map();
+      for (const t of existingTitles) {
+        const norm = normalizeTitleForMatch(t.name);
+        if (norm) titleByNormName.set(norm, { id: t.id, mediaType: t.media_type });
+      }
+    }
+    return titleByNormName;
+  };
+
+  const ensureProvidersLoaded = async (): Promise<ProviderRecord[]> => {
+    if (knownProviders === null) {
+      knownProviders = await repo.listProviders();
+    }
+    return knownProviders;
+  };
 
   let feedsPolled = 0;
   let mentionsCreated = 0;
@@ -211,6 +228,9 @@ export async function pollSourcesBatch(
     if (feedRes.data.notModified) continue;
 
     const items = feedRes.data.items.slice(0, maxItemsPerFeed);
+    if (items.length === 0) continue;
+
+    const titleIndex = await ensureTitleIndexLoaded();
     for (const item of items) {
       for (const rawCandidate of item.candidateTitles) {
         const norm = normalizeTitleForMatch(rawCandidate);
@@ -219,12 +239,17 @@ export async function pollSourcesBatch(
         let matchedTitleId: string | null = null;
         let matchedSeasonId: string | null = null;
 
-        const existing = titleByNormName.get(norm);
+        const existing = titleIndex.get(norm);
         if (existing) {
           matchedTitleId = existing.id;
           if (existing.mediaType === 'series') {
-            const latest = await repo.getLatestSeasonForTitle(existing.id);
-            matchedSeasonId = latest?.id ?? null;
+            if (latestSeasonIdCache.has(existing.id)) {
+              matchedSeasonId = latestSeasonIdCache.get(existing.id) ?? null;
+            } else {
+              const latest = await repo.getLatestSeasonForTitle(existing.id);
+              matchedSeasonId = latest?.id ?? null;
+              latestSeasonIdCache.set(existing.id, matchedSeasonId);
+            }
           }
         } else if (tmdbLookupsUsed < maxTmdbLookups && budget.canSpend(2)) {
           // Live TMDB exact normalized match + hydration (counts as 1 lookup slot, 2-3 subrequests max)
@@ -235,25 +260,27 @@ export async function pollSourcesBatch(
               (r) => normalizeTitleForMatch(r.name) === norm,
             );
             if (exact) {
+              const providers = await ensureProvidersLoaded();
               if (exact.mediaType === 'series' && budget.canSpend(2)) {
                 const hydrated = await tmdb.fetchSeriesWithLatestSeason(
                   exact.tmdbId,
                   todayNy,
-                  knownProviders,
+                  providers,
                   budget,
                 );
                 if (hydrated.status === 'ok') {
                   const saved = await hydrateAndSaveSeries(repo, hydrated.data, now, todayNy);
                   matchedTitleId = saved.titleId;
                   matchedSeasonId = saved.seasonId;
-                  titleByNormName.set(norm, { id: saved.titleId, mediaType: 'series' });
+                  titleIndex.set(norm, { id: saved.titleId, mediaType: 'series' });
+                  latestSeasonIdCache.set(saved.titleId, saved.seasonId);
                 }
               } else if (exact.mediaType === 'movie' && budget.canSpend(1)) {
-                const hydrated = await tmdb.fetchMovie(exact.tmdbId, knownProviders, budget);
+                const hydrated = await tmdb.fetchMovie(exact.tmdbId, providers, budget);
                 if (hydrated.status === 'ok') {
                   const saved = await hydrateAndSaveMovie(repo, hydrated.data, now, todayNy);
                   matchedTitleId = saved.titleId;
-                  titleByNormName.set(norm, { id: saved.titleId, mediaType: 'movie' });
+                  titleIndex.set(norm, { id: saved.titleId, mediaType: 'movie' });
                 }
               }
             }

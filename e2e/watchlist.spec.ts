@@ -77,4 +77,54 @@ test.describe('Watchlist flows', () => {
     await expect(cards.nth(2)).toContainText('The Pitt');
     await captureSnapshot('watchlist-after-reorder');
   });
+
+  test('avoids redundant /api/providers and /api/watchlist requests when switching filters or groupings', async ({
+    page,
+  }) => {
+    const apiRequests: Array<{ method: string; path: string }> = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.startsWith('/api/')) {
+        apiRequests.push({ method: req.method(), path: url.pathname });
+      }
+    });
+
+    await page.goto('/');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(3);
+
+    const initialProviderCalls = apiRequests.filter(
+      (r) => r.method === 'GET' && r.path === '/api/providers',
+    ).length;
+    expect(initialProviderCalls).toBe(1);
+
+    // Switch grouping and sort several times — /api/providers must NOT be re-fetched
+    await page.getByLabel('Group by').selectOption('service');
+    await expect(page.getByRole('heading', { name: 'Apple TV+' })).toBeVisible();
+    await page.getByLabel('Group by').selectOption('end_date');
+    await expect(page.getByRole('heading', { name: 'Ready Now (Complete)' })).toBeVisible();
+    await page.getByLabel('Group by').selectOption('none');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(3);
+
+    const afterGroupingProviderCalls = apiRequests.filter(
+      (r) => r.method === 'GET' && r.path === '/api/providers',
+    ).length;
+    expect(afterGroupingProviderCalls).toBe(1);
+
+    // Changing the client-side Service filter must NOT trigger any GET /api/watchlist or GET /api/providers call
+    const watchlistCallsBeforeFilter = apiRequests.filter(
+      (r) => r.method === 'GET' && r.path === '/api/watchlist',
+    ).length;
+    await page.getByLabel('Service').selectOption('prov-max');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(1);
+    await page.getByLabel('Service').selectOption('');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(3);
+
+    const watchlistCallsAfterFilter = apiRequests.filter(
+      (r) => r.method === 'GET' && r.path === '/api/watchlist',
+    ).length;
+    expect(watchlistCallsAfterFilter).toBe(watchlistCallsBeforeFilter);
+    expect(
+      apiRequests.filter((r) => r.method === 'GET' && r.path === '/api/providers').length,
+    ).toBe(1);
+  });
 });

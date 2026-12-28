@@ -1,4 +1,9 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import {
+  createInstrumentedD1,
+  DEFAULT_HTTP_D1_THRESHOLDS,
+  DEFAULT_JOB_D1_THRESHOLDS,
+} from '../db/instrumented-db';
 import { parseGenresJson, Repository } from '../db/repository';
 import { deriveSeasonConfidence, getTodayNewYork } from '../domain/dates';
 import { groupWatchlistItems, selectPreferredProviderId } from '../domain/grouping';
@@ -113,12 +118,48 @@ function resolveSharedProvider(
   };
 }
 
-export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
-  const app = new Hono<{ Bindings: Env }>();
+type AppEnv = {
+  Bindings: Env;
+  Variables: {
+    db: D1Database;
+  };
+};
+
+function getRepo(c: Context<AppEnv>): Repository {
+  return new Repository(c.get('db'));
+}
+
+export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
+  const app = new Hono<AppEnv>();
   const getTmdb = (env: Env) =>
     deps.createTmdb ? deps.createTmdb(env) : new TmdbAdapter(env.TMDB_READ_TOKEN);
   const getRss = () => (deps.createRss ? deps.createRss() : new RssSourceAdapter());
   const getNow = () => (deps.now ? deps.now() : new Date());
+
+  // Request-scoped D1 performance instrumentation (zero extra queries; logs structured warning if budgets are breached)
+  app.use('/api/*', async (c, next) => {
+    const instrumented = createInstrumentedD1(c.env.DB);
+    c.set('db', instrumented.db);
+    try {
+      await next();
+    } finally {
+      const thresholds =
+        c.req.path === '/api/admin/refresh'
+          ? DEFAULT_JOB_D1_THRESHOLDS
+          : DEFAULT_HTTP_D1_THRESHOLDS;
+      const logPath = c.req.path.startsWith('/api/shared/watchlist/')
+        ? '/api/shared/watchlist/:token'
+        : c.req.path;
+      instrumented.warnIfExceeded(
+        {
+          method: c.req.method,
+          path: logPath,
+          status: c.res.status,
+        },
+        thresholds,
+      );
+    }
+  });
 
   // Unauthenticated health probe
   app.get('/health', (c) => c.json({ ok: true }));
@@ -133,7 +174,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Shared watchlist not found', 'NOT_FOUND'), 404);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const share = await repo.getWatchlistShare();
     if (!share || share.token !== token) {
       return c.json(apiError('Shared watchlist not found', 'NOT_FOUND'), 404);
@@ -249,7 +290,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/providers
   app.get('/api/providers', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const providers = await repo.listProviders();
     return c.json({
       providers: providers.map((p) => ({
@@ -264,7 +305,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/preferred-providers
   app.get('/api/preferred-providers', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const preferred = await repo.listPreferredProviders();
     return c.json({
       preferredProviders: preferred.map((p) => ({
@@ -297,7 +338,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     }
 
     const providerIds = body.provider_ids.map((id) => (id as string).trim());
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const missingId = await repo.findMissingProviderId(providerIds);
     if (missingId !== null) {
       return c.json(apiError(`Unknown provider ID: ${missingId}`, 'VALIDATION_ERROR'), 400);
@@ -329,7 +370,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     const includeRentBuy = parseBoolParam(c.req.query('includeRentBuy'), false);
     const includeInactive = parseBoolParam(c.req.query('includeInactive'), false);
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const [rows, scoringCtx, customOrder] = await Promise.all([
       repo.listWatchlistJoined(includeInactive),
       repo.getScoringContext(),
@@ -429,7 +470,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Invalid mediaType or tmdbId', 'VALIDATION_ERROR'), 400);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const knownProviders = await repo.listProviders();
     const tmdb = getTmdb(c.env);
     const todayNy = getTodayNewYork(getNow());
@@ -525,7 +566,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       );
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const knownProviders = await repo.listProviders();
     const tmdb = getTmdb(c.env);
     const now = getNow();
@@ -599,7 +640,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
     }
 
     const itemIds = body.item_ids.map((id) => (id as string).trim());
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const missingId = await repo.findMissingWatchlistItemId(itemIds);
     if (missingId !== null) {
       return c.json(
@@ -617,7 +658,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/watchlist/preferences
   app.get('/api/watchlist/preferences', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const preferences = await repo.getWatchlistViewPreferences();
     return c.json({ preferences });
   });
@@ -631,7 +672,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const current = await repo.getWatchlistViewPreferences();
 
     let groupBy = current.groupBy;
@@ -696,7 +737,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // POST /api/watchlist/share (idempotent: returns existing token or creates a new one)
   app.post('/api/watchlist/share', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const share = await repo.getOrCreateWatchlistShare(
       generateShareToken(),
       getNow().toISOString(),
@@ -750,7 +791,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       notes = typeof body.notes === 'string' ? body.notes : null;
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     let providerOverrideId: string | null | undefined;
     if (body.provider_override_id !== undefined) {
       if (body.provider_override_id === null || body.provider_override_id === '') {
@@ -781,7 +822,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // DELETE /api/watchlist/:id
   app.delete('/api/watchlist/:id', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const deleted = await repo.deleteWatchlistItem(c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Watchlist item not found', 'NOT_FOUND'), 404);
@@ -796,7 +837,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Invalid inbox status parameter', 'VALIDATION_ERROR'), 400);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const [rows, scoringCtx] = await Promise.all([
       repo.listInboxJoined(statusRaw as ReviewStatus),
       repo.getScoringContext(),
@@ -879,7 +920,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       );
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const updated = await repo.setSourceMentionStatus(id, decision);
     if (!updated) {
       return c.json(apiError('Inbox mention not found', 'NOT_FOUND'), 404);
@@ -909,7 +950,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/sources
   app.get('/api/sources', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const sources = await repo.listSources();
     return c.json({ sources });
   });
@@ -945,7 +986,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError(urlCheck.error, 'VALIDATION_ERROR'), 400);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const existing = await repo.getSourceByUrl(urlCheck.url.toString());
     if (existing) {
       return c.json(apiError('A source with this feed_url already exists', 'CONFLICT'), 409);
@@ -996,7 +1037,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       enabled = body.enabled;
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const source = await repo.updateSource(id, { name, trustWeight, enabled });
     if (!source) {
       return c.json(apiError('Source not found', 'NOT_FOUND'), 404);
@@ -1006,7 +1047,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // DELETE /api/sources/:id
   app.delete('/api/sources/:id', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const deleted = await repo.deleteSource(c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Source not found', 'NOT_FOUND'), 404);
@@ -1016,7 +1057,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // GET /api/preferences
   app.get('/api/preferences', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const [prefs, seedTitleMap] = await Promise.all([
       repo.listPreferences(),
       repo.listSeedPreferenceTitles(),
@@ -1073,7 +1114,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
       return c.json(apiError('Invalid pref_type', 'VALIDATION_ERROR'), 400);
     }
 
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const now = getNow();
     const nowIso = now.toISOString();
 
@@ -1148,7 +1189,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // DELETE /api/preferences/:id
   app.delete('/api/preferences/:id', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const deleted = await repo.deletePreference(c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Preference not found', 'NOT_FOUND'), 404);
@@ -1158,7 +1199,7 @@ export function createApp(deps: AppDependencies = {}): Hono<{ Bindings: Env }> {
 
   // POST /api/admin/refresh
   app.post('/api/admin/refresh', async (c) => {
-    const repo = new Repository(c.env.DB);
+    const repo = getRepo(c);
     const stats = await runScheduledRefresh(repo, getRss(), getTmdb(c.env), getNow());
     return c.json(stats);
   });

@@ -76,11 +76,12 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 
 ## Verification Commands
 
-- `npm test` — Run all unit and Miniflare D1 integration tests (zero live network calls)
+- `npm test` — Run all unit, Miniflare D1 integration, and D1 performance/query-plan guardrail tests (zero live network calls)
+- `npm run test:perf` — Run only the D1 performance, query-plan (`EXPLAIN QUERY PLAN`), scaling, write-amplification, and 100-parameter guardrail suite (`tests/d1-perf.test.ts`)
 - `npm run test:ui` — Run Playwright UI E2E tests across desktop & mobile viewports, capturing screenshots, videos, and traces (first time: `npx playwright install chromium`)
 - `npm run test:ui:report` — Open the Playwright HTML report to inspect captured screenshots, `.webm` videos, and interactive traces
 - `npm run test:ui:codegen` — Record new UI tests interactively by clicking through the app
-- `npm run lint` — ESLint + `typescript-eslint`
+- `npm run lint` — ESLint (`typescript-eslint`) + static D1 & migration guardrails (`npm run lint:d1`)
 - `npm run typecheck` — Strict typecheck across `tsconfig.worker.json`, `tsconfig.ui.json`, and `tsconfig.e2e.json`
 - `npm run build` — Full typecheck + Vite UI build (`dist/`) + `wrangler deploy --dry-run`
 

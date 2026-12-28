@@ -1,6 +1,7 @@
 import { RssSourceAdapter } from './adapters/rss';
 import { TmdbAdapter } from './adapters/tmdb';
 import { createApp } from './api/routes';
+import { createInstrumentedD1, DEFAULT_JOB_D1_THRESHOLDS } from './db/instrumented-db';
 import { Repository } from './db/repository';
 import { Env } from './worker-env';
 import { runScheduledRefresh } from './jobs/refresh';
@@ -25,13 +26,24 @@ export default {
   },
 
   async scheduled(
-    _controller: ScheduledController,
+    controller: ScheduledController,
     env: Env,
     ctx: ExecutionContext,
   ): Promise<void> {
-    const repo = new Repository(env.DB);
+    const instrumented = createInstrumentedD1(env.DB);
+    const repo = new Repository(instrumented.db);
     const rss = new RssSourceAdapter();
     const tmdb = new TmdbAdapter(env.TMDB_READ_TOKEN);
-    ctx.waitUntil(runScheduledRefresh(repo, rss, tmdb));
+    ctx.waitUntil(
+      runScheduledRefresh(repo, rss, tmdb).finally(() => {
+        instrumented.warnIfExceeded(
+          {
+            trigger: 'scheduled',
+            cron: controller.cron,
+          },
+          DEFAULT_JOB_D1_THRESHOLDS,
+        );
+      }),
+    );
   },
 } satisfies ExportedHandler<Env>;

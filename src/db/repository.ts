@@ -25,6 +25,7 @@ import {
   WatchlistState,
   WatchlistViewPreferences,
 } from '../domain/types';
+import { chunkArray } from './instrumented-db';
 
 export interface UpsertTitleInput {
   mediaType: MediaType;
@@ -176,12 +177,21 @@ export class Repository {
   async findMissingProviderId(ids: string[]): Promise<string | null> {
     if (ids.length === 0) return null;
     const unique = [...new Set(ids)];
-    const placeholders = unique.map(() => '?').join(', ');
-    const { results } = await this.db
-      .prepare(`SELECT id FROM providers WHERE id IN (${placeholders})`)
-      .bind(...unique)
-      .all<{ id: string }>();
-    const found = new Set(results.map((r) => r.id));
+    const stmts: D1PreparedStatement[] = [];
+    for (const chunk of chunkArray(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmts.push(
+        this.db.prepare(`SELECT id FROM providers WHERE id IN (${placeholders})`).bind(...chunk),
+      );
+    }
+
+    const batchResults = await this.db.batch<{ id: string }>(stmts);
+    const found = new Set<string>();
+    for (const res of batchResults) {
+      for (const row of res.results) {
+        found.add(row.id);
+      }
+    }
     for (const id of unique) {
       if (!found.has(id)) return id;
     }
@@ -259,6 +269,13 @@ export class Repository {
 
   async listAllTitles(): Promise<TitleRecord[]> {
     const { results } = await this.db.prepare('SELECT * FROM titles').all<TitleRecord>();
+    return results;
+  }
+
+  async listTitleMatchIndex(): Promise<Array<{ id: string; media_type: MediaType; name: string }>> {
+    const { results } = await this.db
+      .prepare('SELECT id, media_type, name FROM titles')
+      .all<{ id: string; media_type: MediaType; name: string }>();
     return results;
   }
 
@@ -479,12 +496,93 @@ export class Repository {
     providers: UpstreamProvider[],
     verifiedAt: string,
   ): Promise<{ changed: boolean }> {
-    const existingRows = await this.listAvailabilityForTarget(titleId, seasonId);
+    const [existingRows, existingProviders] = await Promise.all([
+      this.listAvailabilityForTarget(titleId, seasonId),
+      this.listProviders(),
+    ]);
+
+    const providerByTmdbId = new Map<number, ProviderRecord>();
+    for (const p of existingProviders) {
+      if (p.tmdb_provider_id !== null) {
+        providerByTmdbId.set(p.tmdb_provider_id, p);
+      }
+    }
+
+    const providerStmts: D1PreparedStatement[] = [];
+    const insertedTmdbIds = new Set<number>();
+    const updatedLogoIds = new Set<string>();
+
+    for (const up of providers) {
+      const existing = providerByTmdbId.get(up.tmdbProviderId);
+      const logoPath = up.logoPath ?? null;
+      if (existing) {
+        if (logoPath && existing.logo_path !== logoPath && !updatedLogoIds.has(existing.id)) {
+          updatedLogoIds.add(existing.id);
+          providerStmts.push(
+            this.db
+              .prepare('UPDATE providers SET logo_path = ? WHERE id = ?')
+              .bind(logoPath, existing.id),
+          );
+          providerByTmdbId.set(up.tmdbProviderId, { ...existing, logo_path: logoPath });
+        }
+      } else if (!insertedTmdbIds.has(up.tmdbProviderId)) {
+        insertedTmdbIds.add(up.tmdbProviderId);
+        const id = `tmdb:${up.tmdbProviderId}`;
+        const trimmedName = up.name.trim();
+        const isAddon = ADDON_NAME_REGEX.test(trimmedName) ? 1 : 0;
+        providerStmts.push(
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO providers (id, tmdb_provider_id, canonical_name, is_addon, logo_path)
+               VALUES (?, ?, ?, ?, ?)`,
+            )
+            .bind(id, up.tmdbProviderId, trimmedName, isAddon, logoPath),
+        );
+      }
+    }
+
+    if (providerStmts.length > 0) {
+      await this.db.batch(providerStmts);
+    }
+
+    if (insertedTmdbIds.size > 0) {
+      const fetchStmts: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray([...insertedTmdbIds])) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        fetchStmts.push(
+          this.db
+            .prepare(
+              `SELECT id, tmdb_provider_id, canonical_name, is_addon, logo_path
+               FROM providers
+               WHERE tmdb_provider_id IN (${placeholders})`,
+            )
+            .bind(...chunk),
+        );
+      }
+      const fetchedBatches = await this.db.batch<ProviderRecord>(fetchStmts);
+      for (const batch of fetchedBatches) {
+        for (const p of batch.results) {
+          if (p.tmdb_provider_id !== null) {
+            providerByTmdbId.set(p.tmdb_provider_id, p);
+          }
+        }
+      }
+    }
+
+    const existingByKey = new Map<string, AvailabilityWithProvider>();
+    for (const row of existingRows) {
+      existingByKey.set(`${row.provider_id}|${row.region}|${row.monetization_type}`, row);
+    }
+
     const seenKeys = new Set<string>();
+    const availStmts: D1PreparedStatement[] = [];
     let changed = false;
 
     for (const up of providers) {
-      const provider = await this.ensureProvider(up.tmdbProviderId, up.name, up.logoPath ?? null);
+      const provider = providerByTmdbId.get(up.tmdbProviderId);
+      if (!provider) {
+        throw new Error(`Failed to upsert provider ${up.tmdbProviderId}`);
+      }
       const monetization: MonetizationType =
         up.monetizationType === 'subscription_base' && provider.is_addon === 1
           ? 'add_on_channel'
@@ -494,45 +592,41 @@ export class Repository {
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
 
-      const prev = existingRows.find(
-        (r) =>
-          r.provider_id === provider.id &&
-          r.region === 'US' &&
-          r.monetization_type === monetization,
-      );
-
+      const prev = existingByKey.get(key);
       if (prev) {
         if (prev.sync_status !== 'ok' || prev.availability_scope !== up.availabilityScope) {
           changed = true;
         }
-        await this.db
-          .prepare(
-            `UPDATE availability
-             SET availability_scope = ?, sync_status = 'ok', miss_count = 0, last_verified_at = ?
-             WHERE id = ?`,
-          )
-          .bind(up.availabilityScope, verifiedAt, prev.id)
-          .run();
+        availStmts.push(
+          this.db
+            .prepare(
+              `UPDATE availability
+               SET availability_scope = ?, sync_status = 'ok', miss_count = 0, last_verified_at = ?
+               WHERE id = ?`,
+            )
+            .bind(up.availabilityScope, verifiedAt, prev.id),
+        );
       } else {
         changed = true;
         const id = crypto.randomUUID();
-        await this.db
-          .prepare(
-            `INSERT INTO availability (
-               id, title_id, season_id, provider_id, region, monetization_type,
-               availability_scope, sync_status, miss_count, last_verified_at
-             ) VALUES (?, ?, ?, ?, 'US', ?, ?, 'ok', 0, ?)`,
-          )
-          .bind(
-            id,
-            titleId,
-            seasonId,
-            provider.id,
-            monetization,
-            up.availabilityScope,
-            verifiedAt,
-          )
-          .run();
+        availStmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO availability (
+                 id, title_id, season_id, provider_id, region, monetization_type,
+                 availability_scope, sync_status, miss_count, last_verified_at
+               ) VALUES (?, ?, ?, ?, 'US', ?, ?, 'ok', 0, ?)`,
+            )
+            .bind(
+              id,
+              titleId,
+              seasonId,
+              provider.id,
+              monetization,
+              up.availabilityScope,
+              verifiedAt,
+            ),
+        );
       }
     }
 
@@ -547,11 +641,16 @@ export class Repository {
         if (nextStatus === 'removed') {
           changed = true;
         }
-        await this.db
-          .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
-          .bind(nextMiss, nextStatus, prev.id)
-          .run();
+        availStmts.push(
+          this.db
+            .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
+            .bind(nextMiss, nextStatus, prev.id),
+        );
       }
+    }
+
+    if (availStmts.length > 0) {
+      await this.db.batch(availStmts);
     }
 
     return { changed };
@@ -566,6 +665,7 @@ export class Repository {
     seasonId: string | null,
   ): Promise<{ changed: boolean }> {
     const existingRows = await this.listAvailabilityForTarget(titleId, seasonId);
+    const stmts: D1PreparedStatement[] = [];
     let changed = false;
 
     for (const prev of existingRows) {
@@ -576,10 +676,15 @@ export class Repository {
       if (nextStatus === 'removed') {
         changed = true;
       }
-      await this.db
-        .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
-        .bind(nextMiss, nextStatus, prev.id)
-        .run();
+      stmts.push(
+        this.db
+          .prepare(`UPDATE availability SET miss_count = ?, sync_status = ? WHERE id = ?`)
+          .bind(nextMiss, nextStatus, prev.id),
+      );
+    }
+
+    if (stmts.length > 0) {
+      await this.db.batch(stmts);
     }
 
     return { changed };
@@ -712,10 +817,8 @@ export class Repository {
   async findMissingWatchlistItemId(ids: string[]): Promise<string | null> {
     if (ids.length === 0) return null;
     const unique = [...new Set(ids)];
-    const chunkSize = 90;
     const stmts: D1PreparedStatement[] = [];
-    for (let i = 0; i < unique.length; i += chunkSize) {
-      const chunk = unique.slice(i, i + chunkSize);
+    for (const chunk of chunkArray(unique)) {
       const placeholders = chunk.map(() => '?').join(', ');
       stmts.push(
         this.db
@@ -839,10 +942,8 @@ export class Repository {
   private async getSeasonsByIds(ids: string[]): Promise<SeasonRecord[]> {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return [];
-    const chunkSize = 90;
     const stmts: D1PreparedStatement[] = [];
-    for (let i = 0; i < unique.length; i += chunkSize) {
-      const chunk = unique.slice(i, i + chunkSize);
+    for (const chunk of chunkArray(unique)) {
       const placeholders = chunk.map(() => '?').join(', ');
       stmts.push(
         this.db.prepare(`SELECT * FROM seasons WHERE id IN (${placeholders})`).bind(...chunk),
@@ -920,7 +1021,7 @@ export class Repository {
         .prepare(
           `SELECT s.*
            FROM watchlist_items w
-           JOIN seasons s ON s.title_id = w.title_id
+           CROSS JOIN seasons s ON s.title_id = w.title_id
            ${activeFilter}
            ORDER BY s.title_id ASC, s.season_number DESC`,
         )
@@ -929,7 +1030,7 @@ export class Repository {
         .prepare(
           `SELECT a.*
            FROM watchlist_items w
-           JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
+           CROSS JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
            ${activeFilter}`,
         )
         .all<AvailabilityRecord>(),
@@ -1054,10 +1155,8 @@ export class Repository {
 
     const titleIds = [...new Set(results.map((s) => s.title_id))];
     const titleMap = new Map<string, TitleRecord>();
-    const chunkSize = 90;
     const stmts: D1PreparedStatement[] = [];
-    for (let i = 0; i < titleIds.length; i += chunkSize) {
-      const chunk = titleIds.slice(i, i + chunkSize);
+    for (const chunk of chunkArray(titleIds)) {
       const placeholders = chunk.map(() => '?').join(', ');
       stmts.push(
         this.db.prepare(`SELECT * FROM titles WHERE id IN (${placeholders})`).bind(...chunk),
@@ -1079,22 +1178,51 @@ export class Repository {
   }
 
   async listDueMovies(nowIso: string, limit: number): Promise<TitleRecord[]> {
-    const { results } = await this.db
-      .prepare(
-        `SELECT t.*
-         FROM titles t
-         WHERE t.media_type = 'movie'
-           AND (t.next_check_at IS NULL OR t.next_check_at <= ?)
-           AND (
-             EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
-             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
-           )
-         ORDER BY COALESCE(t.next_check_at, '') ASC
-         LIMIT ?`,
-      )
-      .bind(nowIso, limit)
-      .all<TitleRecord>();
-    return results;
+    if (limit <= 0) return [];
+
+    // Split `next_check_at IS NULL` and `next_check_at <= ?` into two index-range queries
+    // executed in a single D1 batch so SQLite uses `idx_titles_movie_next_check` and stops
+    // at `LIMIT` instead of scanning all movies due to the `OR` + `COALESCE(...)` sort.
+    const [nullRes, dueRes] = await this.db.batch<TitleRecord>([
+      this.db
+        .prepare(
+          `SELECT t.*
+           FROM titles t
+           WHERE t.media_type = 'movie'
+             AND t.next_check_at IS NULL
+             AND (
+               EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
+               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
+             )
+           LIMIT ?`,
+        )
+        .bind(limit),
+      this.db
+        .prepare(
+          `SELECT t.*
+           FROM titles t
+           WHERE t.media_type = 'movie'
+             AND t.next_check_at <= ?
+             AND (
+               EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
+               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
+             )
+           ORDER BY t.next_check_at ASC
+           LIMIT ?`,
+        )
+        .bind(nowIso, limit),
+    ]);
+
+    const combined: TitleRecord[] = [];
+    for (const row of nullRes?.results ?? []) {
+      if (combined.length >= limit) break;
+      combined.push(row);
+    }
+    for (const row of dueRes?.results ?? []) {
+      if (combined.length >= limit) break;
+      combined.push(row);
+    }
+    return combined;
   }
 
   // --- Sources & Source Mentions (Inbox) ---
