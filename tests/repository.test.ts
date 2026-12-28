@@ -381,6 +381,102 @@ describe('Repository (Miniflare D1)', () => {
     expect(orderMap.get(ids[10]!)).toBe(0);
     expect(orderMap.get(ids[0]!)).toBe(1);
     expect(orderMap.get(ids[count - 1]!)).toBe(count - 1);
+
+    // Swapping two adjacent items should only update those two rows' updated_at timestamps
+    const swapIso = '2026-12-27T01:00:00Z';
+    const swapped = [...reordered];
+    [swapped[0], swapped[1]] = [swapped[1]!, swapped[0]!];
+    await repo.saveWatchlistOrder(swapped, swapIso);
+
+    const { results: updatedRows } = await env.DB.prepare(
+      'SELECT watchlist_item_id, position, updated_at FROM watchlist_order WHERE updated_at = ?',
+    )
+      .bind(swapIso)
+      .all<{ watchlist_item_id: string; position: number; updated_at: string }>();
+    expect(updatedRows).toHaveLength(2);
+    expect(updatedRows.map((r) => r.watchlist_item_id).sort()).toEqual(
+      [swapped[0]!, swapped[1]!].sort(),
+    );
+
+    // Saving the exact same order again should be a no-op (zero rows written)
+    const noopIso = '2026-12-27T02:00:00Z';
+    await repo.saveWatchlistOrder(swapped, noopIso);
+    const { results: noopRows } = await env.DB.prepare(
+      'SELECT watchlist_item_id FROM watchlist_order WHERE updated_at = ?',
+    )
+      .bind(noopIso)
+      .all<{ watchlist_item_id: string }>();
+    expect(noopRows).toHaveLength(0);
+  });
+
+  it('uses targeted indexes on hot watchlist, inbox, availability, and scoring queries', async () => {
+    const explain = async (sql: string): Promise<string> => {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{
+        detail: string;
+      }>();
+      return results.map((r) => r.detail).join(' | ');
+    };
+
+    const availTargetSeason = await explain(
+      `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+       FROM availability a
+       JOIN providers p ON p.id = a.provider_id
+       WHERE a.title_id = 't1' AND a.season_id = 's1' AND a.region = 'US'`,
+    );
+    expect(availTargetSeason).toContain('idx_availability_title_season_region');
+
+    const availTargetMovie = await explain(
+      `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+       FROM availability a
+       JOIN providers p ON p.id = a.provider_id
+       WHERE a.title_id = 't1' AND a.season_id IS NULL AND a.region = 'US'`,
+    );
+    expect(availTargetMovie).toContain('idx_availability_title_season_region');
+
+    const watchlistSeasons = await explain(
+      `SELECT s.*
+       FROM watchlist_items w
+       JOIN seasons s ON s.title_id = w.title_id
+       WHERE w.state IN ('queued', 'watching')
+       ORDER BY s.title_id ASC, s.season_number DESC`,
+    );
+    expect(watchlistSeasons).toContain('idx_watchlist_items_state_added');
+    expect(watchlistSeasons).not.toContain('SCAN w');
+
+    const watchlistAvail = await explain(
+      `SELECT a.*
+       FROM watchlist_items w
+       JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
+       WHERE w.state IN ('queued', 'watching')`,
+    );
+    expect(watchlistAvail).toContain('idx_watchlist_items_state_added');
+    expect(watchlistAvail).toContain('idx_availability_title_season_region');
+
+    const inboxAvail = await explain(
+      `SELECT DISTINCT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+       FROM source_mentions m
+       JOIN availability a ON a.title_id = m.title_id AND a.region = 'US'
+       JOIN providers p ON p.id = a.provider_id
+       WHERE m.review_status = 'pending'`,
+    );
+    expect(inboxAvail).toContain('idx_mentions_status_pub');
+    expect(inboxAvail).toContain('idx_availability_title_season_region');
+
+    const highRated = await explain(
+      `SELECT t.genres_json
+       FROM watchlist_items w
+       JOIN titles t ON t.id = w.title_id
+       WHERE w.user_rating >= 4`,
+    );
+    expect(highRated).toContain('idx_watchlist_items_high_rating');
+
+    const dismissed = await explain(
+      `SELECT t.genres_json
+       FROM watchlist_items w
+       JOIN titles t ON t.id = w.title_id
+       WHERE w.state = 'dismissed'`,
+    );
+    expect(dismissed).toContain('idx_watchlist_items_state_added');
   });
 });
 

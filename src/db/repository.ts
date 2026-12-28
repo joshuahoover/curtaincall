@@ -1,4 +1,5 @@
 import {
+  AvailabilityRecord,
   AvailabilityWithProvider,
   DateConfidence,
   DEFAULT_WATCHLIST_VIEW_PREFERENCES,
@@ -197,21 +198,46 @@ export class Repository {
       }
     }
 
-    const stmts: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM preferred_providers'),
-    ];
-    for (let i = 0; i < deduped.length; i++) {
-      stmts.push(
-        this.db
-          .prepare(
-            `INSERT INTO preferred_providers (provider_id, position, updated_at)
-             VALUES (?, ?, ?)`,
-          )
-          .bind(deduped[i]!, i, nowIso),
-      );
+    const { results: existingRows } = await this.db
+      .prepare('SELECT provider_id, position FROM preferred_providers ORDER BY position ASC')
+      .all<{ provider_id: string; position: number }>();
+
+    const existingPosById = new Map<string, number>();
+    for (const row of existingRows) {
+      existingPosById.set(row.provider_id, row.position);
     }
 
-    await this.db.batch(stmts);
+    const stmts: D1PreparedStatement[] = [];
+    for (const row of existingRows) {
+      if (!seen.has(row.provider_id)) {
+        stmts.push(
+          this.db
+            .prepare('DELETE FROM preferred_providers WHERE provider_id = ?')
+            .bind(row.provider_id),
+        );
+      }
+    }
+
+    for (let i = 0; i < deduped.length; i++) {
+      const id = deduped[i]!;
+      if (existingPosById.get(id) !== i) {
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO preferred_providers (provider_id, position, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(provider_id) DO UPDATE SET
+                 position = excluded.position,
+                 updated_at = excluded.updated_at`,
+            )
+            .bind(id, i, nowIso),
+        );
+      }
+    }
+
+    if (stmts.length > 0) {
+      await this.db.batch(stmts);
+    }
     return deduped;
   }
 
@@ -747,13 +773,19 @@ export class Repository {
 
     const { results: existingRows } = await this.db
       .prepare(
-        `SELECT watchlist_item_id
+        `SELECT watchlist_item_id, position
          FROM watchlist_order
          ORDER BY position ASC`,
       )
-      .all<{ watchlist_item_id: string }>();
+      .all<{ watchlist_item_id: string; position: number }>();
 
-    const existingIds = existingRows.map((r) => r.watchlist_item_id);
+    const existingPosById = new Map<string, number>();
+    const existingIds: string[] = [];
+    for (const row of existingRows) {
+      existingIds.push(row.watchlist_item_id);
+      existingPosById.set(row.watchlist_item_id, row.position);
+    }
+
     const merged: string[] = [];
     const emitted = new Set<string>();
     let incomingIdx = 0;
@@ -779,77 +811,131 @@ export class Repository {
       }
     }
 
-    const stmts: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM watchlist_order'),
-    ];
-
+    const stmts: D1PreparedStatement[] = [];
     for (let i = 0; i < merged.length; i++) {
-      stmts.push(
-        this.db
-          .prepare(
-            `INSERT INTO watchlist_order (
-               watchlist_item_id, position, updated_at
-             ) VALUES (?, ?, ?)`,
-          )
-          .bind(merged[i]!, i, nowIso),
-      );
+      const id = merged[i]!;
+      if (existingPosById.get(id) !== i) {
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO watchlist_order (
+                 watchlist_item_id, position, updated_at
+               ) VALUES (?, ?, ?)
+               ON CONFLICT(watchlist_item_id) DO UPDATE SET
+                 position = excluded.position,
+                 updated_at = excluded.updated_at`,
+            )
+            .bind(id, i, nowIso),
+        );
+      }
     }
 
-    await this.db.batch(stmts);
+    if (stmts.length > 0) {
+      await this.db.batch(stmts);
+    }
     return merged;
+  }
+
+  private async getSeasonsByIds(ids: string[]): Promise<SeasonRecord[]> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const chunkSize = 90;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmts.push(
+        this.db.prepare(`SELECT * FROM seasons WHERE id IN (${placeholders})`).bind(...chunk),
+      );
+    }
+    const batchResults = await this.db.batch<SeasonRecord>(stmts);
+    const out: SeasonRecord[] = [];
+    for (const res of batchResults) {
+      for (const row of res.results) {
+        out.push(row);
+      }
+    }
+    return out;
   }
 
   async listWatchlistJoined(includeInactive: boolean): Promise<WatchlistJoinedRow[]> {
     const activeFilter = includeInactive ? '' : `WHERE w.state IN ('queued', 'watching')`;
-    const existsFilter = includeInactive ? '' : `AND w.state IN ('queued', 'watching')`;
 
-    const { results: items } = await this.db
-      .prepare(`SELECT * FROM watchlist_items w ${activeFilter} ORDER BY w.added_at DESC`)
-      .all<WatchlistItemRecord>();
+    interface WatchlistWithTitleRow {
+      w_id: string;
+      w_title_id: string;
+      w_season_id: string | null;
+      w_state: WatchlistState;
+      w_user_rating: number | null;
+      w_provider_override_id: string | null;
+      w_notes: string | null;
+      w_added_at: string;
+      w_updated_at: string;
+      t_id: string;
+      t_media_type: MediaType;
+      t_tmdb_id: number;
+      t_name: string;
+      t_release_year: number | null;
+      t_release_date: string | null;
+      t_overview_short: string | null;
+      t_poster_path: string | null;
+      t_genres_json: string;
+      t_vote_average: number | null;
+      t_vote_count: number | null;
+      t_sync_status: SyncStatus;
+      t_last_checked_at: string | null;
+      t_last_changed_at: string | null;
+      t_next_check_at: string | null;
+      t_created_at: string;
+    }
 
-    if (items.length === 0) {
+    const { results: joinedItems } = await this.db
+      .prepare(
+        `SELECT
+           w.id AS w_id, w.title_id AS w_title_id, w.season_id AS w_season_id,
+           w.state AS w_state, w.user_rating AS w_user_rating,
+           w.provider_override_id AS w_provider_override_id,
+           w.notes AS w_notes, w.added_at AS w_added_at, w.updated_at AS w_updated_at,
+           t.id AS t_id, t.media_type AS t_media_type, t.tmdb_id AS t_tmdb_id,
+           t.name AS t_name, t.release_year AS t_release_year, t.release_date AS t_release_date,
+           t.overview_short AS t_overview_short, t.poster_path AS t_poster_path,
+           t.genres_json AS t_genres_json, t.vote_average AS t_vote_average,
+           t.vote_count AS t_vote_count, t.sync_status AS t_sync_status,
+           t.last_checked_at AS t_last_checked_at, t.last_changed_at AS t_last_changed_at,
+           t.next_check_at AS t_next_check_at, t.created_at AS t_created_at
+         FROM watchlist_items w
+         JOIN titles t ON t.id = w.title_id
+         ${activeFilter}
+         ORDER BY w.added_at DESC`,
+      )
+      .all<WatchlistWithTitleRow>();
+
+    if (joinedItems.length === 0) {
       return [];
     }
 
-    const [providers, titlesRes, seasonsRes, availRes] = await Promise.all([
+    const [providers, seasonsRes, availRes] = await Promise.all([
       this.listProviders(),
       this.db
         .prepare(
-          `SELECT t.*
-           FROM titles t
-           WHERE EXISTS (
-             SELECT 1 FROM watchlist_items w
-             WHERE w.title_id = t.id ${existsFilter}
-           )`,
-        )
-        .all<TitleRecord>(),
-      this.db
-        .prepare(
           `SELECT s.*
-           FROM seasons s
-           WHERE EXISTS (
-             SELECT 1 FROM watchlist_items w
-             WHERE (w.season_id = s.id OR w.title_id = s.title_id) ${existsFilter}
-           )
+           FROM watchlist_items w
+           JOIN seasons s ON s.title_id = w.title_id
+           ${activeFilter}
            ORDER BY s.title_id ASC, s.season_number DESC`,
         )
         .all<SeasonRecord>(),
       this.db
         .prepare(
-          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int, p.logo_path AS provider_logo_path
-           FROM availability a
-           JOIN providers p ON p.id = a.provider_id
-           WHERE a.region = 'US'
-             AND EXISTS (
-               SELECT 1 FROM watchlist_items w
-               WHERE w.title_id = a.title_id ${existsFilter}
-             )`,
+          `SELECT a.*
+           FROM watchlist_items w
+           JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
+           ${activeFilter}`,
         )
-        .all<AvailabilityWithProvider & { provider_is_addon_int: number }>(),
+        .all<AvailabilityRecord>(),
     ]);
 
     const providerMap = new Map(providers.map((p) => [p.id, p]));
-    const titleMap = new Map(titlesRes.results.map((t) => [t.id, t]));
 
     const seasonById = new Map<string, SeasonRecord>();
     const latestSeasonByTitleId = new Map<string, SeasonRecord>();
@@ -860,8 +946,19 @@ export class Repository {
       }
     }
 
+    const missingSeasonIds = joinedItems
+      .map((row) => row.w_season_id)
+      .filter((id): id is string => id !== null && !seasonById.has(id));
+    if (missingSeasonIds.length > 0) {
+      for (const s of await this.getSeasonsByIds(missingSeasonIds)) {
+        seasonById.set(s.id, s);
+      }
+    }
+
     const availByKey = new Map<string, AvailabilityWithProvider[]>();
     for (const row of availRes.results) {
+      const provider = providerMap.get(row.provider_id);
+      if (!provider) continue;
       const key = `${row.title_id}|${row.season_id ?? ''}`;
       let list = availByKey.get(key);
       if (!list) {
@@ -870,14 +967,43 @@ export class Repository {
       }
       list.push({
         ...row,
-        provider_is_addon: row.provider_is_addon_int === 1,
+        provider_name: provider.canonical_name,
+        provider_is_addon: provider.is_addon === 1,
+        provider_logo_path: provider.logo_path ?? null,
       });
     }
 
     const rows: WatchlistJoinedRow[] = [];
-    for (const item of items) {
-      const title = titleMap.get(item.title_id);
-      if (!title) continue;
+    for (const row of joinedItems) {
+      const item: WatchlistItemRecord = {
+        id: row.w_id,
+        title_id: row.w_title_id,
+        season_id: row.w_season_id,
+        state: row.w_state,
+        user_rating: row.w_user_rating,
+        provider_override_id: row.w_provider_override_id,
+        notes: row.w_notes,
+        added_at: row.w_added_at,
+        updated_at: row.w_updated_at,
+      };
+      const title: TitleRecord = {
+        id: row.t_id,
+        media_type: row.t_media_type,
+        tmdb_id: row.t_tmdb_id,
+        name: row.t_name,
+        release_year: row.t_release_year,
+        release_date: row.t_release_date,
+        overview_short: row.t_overview_short,
+        poster_path: row.t_poster_path,
+        genres_json: row.t_genres_json,
+        vote_average: row.t_vote_average,
+        vote_count: row.t_vote_count,
+        sync_status: row.t_sync_status,
+        last_checked_at: row.t_last_checked_at,
+        last_changed_at: row.t_last_changed_at,
+        next_check_at: row.t_next_check_at,
+        created_at: row.t_created_at,
+      };
       const season =
         item.season_id !== null
           ? (seasonById.get(item.season_id) ?? null)
@@ -926,20 +1052,23 @@ export class Repository {
       return [];
     }
 
-    const { results: titles } = await this.db
-      .prepare(
-        `SELECT DISTINCT t.*
-         FROM titles t
-         JOIN seasons s ON s.title_id = t.id
-         WHERE s.next_check_at <= ?
-           AND (
-             EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = s.title_id AND w.state IN ('queued', 'watching'))
-             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = s.title_id AND m.review_status = 'pending')
-           )`,
-      )
-      .bind(nowIso)
-      .all<TitleRecord>();
-    const titleMap = new Map(titles.map((t) => [t.id, t]));
+    const titleIds = [...new Set(results.map((s) => s.title_id))];
+    const titleMap = new Map<string, TitleRecord>();
+    const chunkSize = 90;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < titleIds.length; i += chunkSize) {
+      const chunk = titleIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmts.push(
+        this.db.prepare(`SELECT * FROM titles WHERE id IN (${placeholders})`).bind(...chunk),
+      );
+    }
+    const batchResults = await this.db.batch<TitleRecord>(stmts);
+    for (const res of batchResults) {
+      for (const title of res.results) {
+        titleMap.set(title.id, title);
+      }
+    }
 
     const out: Array<{ season: SeasonRecord; title: TitleRecord }> = [];
     for (const season of results) {
@@ -1136,37 +1265,30 @@ export class Repository {
       this.listSources(),
       this.db
         .prepare(
-          `SELECT t.*
-           FROM titles t
-           WHERE EXISTS (
-             SELECT 1 FROM source_mentions m
-             WHERE m.title_id = t.id AND m.review_status = ?
-           )`,
+          `SELECT DISTINCT t.*
+           FROM source_mentions m
+           JOIN titles t ON t.id = m.title_id
+           WHERE m.review_status = ?`,
         )
         .bind(status)
         .all<TitleRecord>(),
       this.db
         .prepare(
-          `SELECT s.*
-           FROM seasons s
-           WHERE EXISTS (
-             SELECT 1 FROM source_mentions m
-             WHERE (m.season_id = s.id OR m.title_id = s.title_id) AND m.review_status = ?
-           )
+          `SELECT DISTINCT s.*
+           FROM source_mentions m
+           JOIN seasons s ON s.title_id = m.title_id
+           WHERE m.review_status = ?
            ORDER BY s.title_id ASC, s.season_number DESC`,
         )
         .bind(status)
         .all<SeasonRecord>(),
       this.db
         .prepare(
-          `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
-           FROM availability a
+          `SELECT DISTINCT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
+           FROM source_mentions m
+           JOIN availability a ON a.title_id = m.title_id AND a.region = 'US'
            JOIN providers p ON p.id = a.provider_id
-           WHERE a.region = 'US'
-             AND EXISTS (
-               SELECT 1 FROM source_mentions m
-               WHERE m.title_id = a.title_id AND m.review_status = ?
-             )`,
+           WHERE m.review_status = ?`,
         )
         .bind(status)
         .all<AvailabilityWithProvider & { provider_is_addon_int: number }>(),
@@ -1181,6 +1303,15 @@ export class Repository {
       seasonById.set(s.id, s);
       if (!latestSeasonByTitleId.has(s.title_id)) {
         latestSeasonByTitleId.set(s.title_id, s);
+      }
+    }
+
+    const missingSeasonIds = mentions
+      .map((m) => m.season_id)
+      .filter((id): id is string => id !== null && !seasonById.has(id));
+    if (missingSeasonIds.length > 0) {
+      for (const s of await this.getSeasonsByIds(missingSeasonIds)) {
+        seasonById.set(s.id, s);
       }
     }
 

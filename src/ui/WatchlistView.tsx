@@ -382,6 +382,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const [shareCopied, setShareCopied] = useState(false);
 
   const hasLoadedRef = useRef(false);
+  const providersLoadedForSignalRef = useRef<number | null>(null);
   const requestSeqRef = useRef(0);
   const skipNextLoadRef = useRef(false);
   const groupsRef = useRef<WatchlistGroup[]>(groups);
@@ -510,7 +511,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   }, [stopAutoScroll]);
 
   const loadData = useCallback(
-    async (options?: { skipProviders?: boolean }) => {
+    async (options?: { skipProviders?: boolean; providersSignal?: number }) => {
       const requestId = ++requestSeqRef.current;
       if (!hasLoadedRef.current) {
         setLoading(true);
@@ -534,6 +535,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
           if (requestId !== requestSeqRef.current) return;
           setGroups(wlRes.groups);
           setProviders(provRes.providers);
+          if (options?.providersSignal !== undefined) {
+            providersLoadedForSignalRef.current = options.providersSignal;
+          }
         }
         hasLoadedRef.current = true;
       } catch (err) {
@@ -554,7 +558,9 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
       skipNextLoadRef.current = false;
       return;
     }
-    void loadData();
+    const skipProviders =
+      hasLoadedRef.current && providersLoadedForSignalRef.current === refreshSignal;
+    void loadData({ skipProviders, providersSignal: refreshSignal });
   }, [loadData, prefsLoaded, refreshSignal]);
 
   const persistGlobalOrder = useCallback(
