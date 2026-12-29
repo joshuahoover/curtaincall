@@ -176,25 +176,35 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
       : null;
 
   return (
-    <div className="app-shell">
-      <header className="app-header shared-header">
-        <div className="brand">
-          <h1>CurtainCall</h1>
-          <span className="brand-tag">Shared Watchlist · Read-only</span>
-        </div>
-        {!loading && !notFound && !error && (
-          <div className="shared-header-meta">
-            <span className="group-count">
-              {items.length} {items.length === 1 ? 'title' : 'titles'}
+    <div className="app-frame">
+      <header className="site-header shared-header">
+        <div className="site-header-inner">
+          <div className="brand shared-brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 36 16" width="32" height="14" focusable="false">
+                <circle cx="8" cy="8" r="6" fill="var(--brand-dot-1)" />
+                <circle cx="18" cy="8" r="6" fill="var(--brand-dot-2)" />
+                <circle cx="28" cy="8" r="6" fill="var(--brand-dot-3)" />
+              </svg>
             </span>
-            {formattedUpdated && (
-              <span className="shared-updated">Updated {formattedUpdated}</span>
-            )}
+            <h1 className="brand-name">CurtainCall</h1>
+            <span className="brand-tag">Shared Watchlist</span>
           </div>
-        )}
+          {!loading && !notFound && !error && (
+            <div className="shared-header-meta">
+              <span className="group-count">
+                {items.length} {items.length === 1 ? 'title' : 'titles'}
+              </span>
+              {formattedUpdated && (
+                <span className="shared-updated">Updated {formattedUpdated}</span>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
-      <main className="main-content">
+      <div className="app-shell">
+        <main className="main-content">
         {loading ? (
           <p className="card-meta">Loading shared watchlist…</p>
         ) : notFound ? (
@@ -279,12 +289,13 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
         )}
       </main>
 
-      <footer className="app-footer">
-        <span>
-          This product uses the TMDB API but is not endorsed or certified by TMDB.
-        </span>
-        <span>US streaming watch provider data powered by JustWatch via TMDB.</span>
-      </footer>
+        <footer className="app-footer">
+          <span>
+            This product uses the TMDB API but is not endorsed or certified by TMDB.
+          </span>
+          <span>US streaming watch provider data powered by JustWatch via TMDB.</span>
+        </footer>
+      </div>
     </div>
   );
 }

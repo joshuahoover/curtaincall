@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyEndDateBucket,
+  countUniqueWatchlistItems,
+  filterWatchlistGroups,
   filterWatchlistGroupsByProvider,
   getSelectableProviders,
+  getWatchlistGenreOptions,
   getWatchlistProviderOptions,
   groupWatchlistItems,
   selectPreferredProviderId,
@@ -740,3 +743,67 @@ describe('selectPreferredProviderId', () => {
     expect(selectPreferredProviderId(availability, ['netflix', 'prime_video'])).toBeNull();
   });
 });
+
+describe('client-side watchlist filtering helpers', () => {
+  it('extracts sorted unique genres and counts unique items across multi-service groups', () => {
+    const shared = makeItem({
+      id: 'w-shared',
+      name: 'Shared Show',
+      genres: ['Drama', 'Mystery'],
+      availability: [
+        {
+          providerId: 'hulu',
+          providerName: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          providerId: 'netflix',
+          providerName: 'Netflix',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
+          syncStatus: 'ok',
+          lastVerifiedAt: '2026-12-26T00:00:00Z',
+        },
+      ],
+    });
+    const movie = makeItem({
+      id: 'w-movie',
+      mediaType: 'movie',
+      name: 'Cinema Film',
+      genres: ['Comedy', 'Drama'],
+      notes: 'Recommended by Chris',
+    });
+
+    const groups = groupWatchlistItems([shared, movie], {
+      groupBy: 'service',
+      sort: 'score',
+      includeAddons: false,
+      includeRentBuy: false,
+      todayNy: '2026-12-26',
+    });
+
+    expect(getWatchlistGenreOptions(groups)).toEqual(['Comedy', 'Drama', 'Mystery']);
+    expect(countUniqueWatchlistItems(groups)).toBe(2);
+
+    const comedyMovies = filterWatchlistGroups(
+      groups,
+      { genre: 'Comedy', mediaType: 'movie', searchQuery: 'chris' },
+      { groupBy: 'service', includeAddons: false },
+    );
+    expect(comedyMovies).toHaveLength(1);
+    expect(comedyMovies[0]?.items.map((i) => i.id)).toEqual(['w-movie']);
+
+    const byProviderAndGenre = filterWatchlistGroups(
+      groups,
+      { providerId: 'hulu', genre: 'Mystery' },
+      { groupBy: 'service', includeAddons: false },
+    );
+    expect(byProviderAndGenre).toHaveLength(1);
+    expect(byProviderAndGenre[0]?.key).toBe('hulu');
+    expect(byProviderAndGenre[0]?.items.map((i) => i.id)).toEqual(['w-shared']);
+  });
+});
+

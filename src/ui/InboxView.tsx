@@ -49,6 +49,14 @@ export function InboxView({ refreshSignal, onApproved }: InboxViewProps) {
 
   return (
     <section aria-label="Suggested from sources inbox">
+      <div className="view-subheader">
+        <span className="view-subheader-summary">
+          {loading
+            ? 'Inbox'
+            : `${items.length} pending ${items.length === 1 ? 'suggestion' : 'suggestions'}`}
+        </span>
+      </div>
+
       {error && (
         <div className="status-banner error" role="alert">
           {error}

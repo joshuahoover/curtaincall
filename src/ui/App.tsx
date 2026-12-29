@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { WatchlistView } from './WatchlistView';
 import { InboxView } from './InboxView';
@@ -19,6 +19,18 @@ function getSharedTokenFromPath(): string | null {
   }
 }
 
+export function BrandMark() {
+  return (
+    <span className="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 36 16" width="32" height="14" focusable="false">
+        <circle cx="8" cy="8" r="6" fill="var(--brand-dot-1)" />
+        <circle cx="18" cy="8" r="6" fill="var(--brand-dot-2)" />
+        <circle cx="28" cy="8" r="6" fill="var(--brand-dot-3)" />
+      </svg>
+    </span>
+  );
+}
+
 export function App() {
   const sharedToken = getSharedTokenFromPath();
   const [tab, setTab] = useState<Tab>('watchlist');
@@ -26,12 +38,148 @@ export function App() {
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocusTick, setSearchFocusTick] = useState(0);
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+
+  const navMenuId = useId();
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headerInnerRef = useRef<HTMLDivElement | null>(null);
+  const navMenuRef = useRef<HTMLUListElement | null>(null);
+  const lastMeasuredWidthRef = useRef<number>(0);
+
+  const syncHeaderLayout = useCallback((forceMeasure = false) => {
+    const header = headerRef.current;
+    const inner = headerInnerRef.current;
+    const menu = navMenuRef.current;
+    if (!header || !inner || !menu) return;
+
+    const currentWidth = header.clientWidth;
+    const wasWide = header.classList.contains('is-wide');
+    if (!forceMeasure && !wasWide && currentWidth <= lastMeasuredWidthRef.current) {
+      return;
+    }
+
+    const wasPopoverOpen =
+      !wasWide &&
+      menu.hasAttribute('popover') &&
+      (() => {
+        try {
+          return menu.matches(':popover-open');
+        } catch {
+          return false;
+        }
+      })();
+
+    header.classList.add('is-measuring');
+    header.classList.add('is-wide');
+    menu.removeAttribute('popover');
+
+    const fitsInline = inner.scrollWidth <= inner.clientWidth + 1;
+
+    if (fitsInline) {
+      header.classList.add('is-wide');
+      menu.removeAttribute('popover');
+      setNavMenuOpen(false);
+    } else {
+      header.classList.remove('is-wide');
+      menu.setAttribute('popover', 'auto');
+      if (wasPopoverOpen && typeof menu.showPopover === 'function') {
+        try {
+          menu.showPopover();
+        } catch {
+          // Ignore if popover cannot be re-opened synchronously
+        }
+      }
+    }
+
+    lastMeasuredWidthRef.current = currentWidth;
+    window.requestAnimationFrame(() => {
+      header.classList.remove('is-measuring');
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (sharedToken) return;
+    const header = headerRef.current;
+    const menu = navMenuRef.current;
+    if (!header || !menu) return;
+
+    syncHeaderLayout(true);
+
+    const onToggle = (e: Event) => {
+      const toggleEvent = e as Event & { newState?: string };
+      setNavMenuOpen(toggleEvent.newState === 'open');
+    };
+    menu.addEventListener('toggle', onToggle);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        syncHeaderLayout(false);
+      });
+      observer.observe(header);
+    } else {
+      const onResize = () => syncHeaderLayout(true);
+      window.addEventListener('resize', onResize);
+      return () => {
+        menu.removeEventListener('toggle', onToggle);
+        window.removeEventListener('resize', onResize);
+      };
+    }
+
+    return () => {
+      menu.removeEventListener('toggle', onToggle);
+      observer?.disconnect();
+    };
+  }, [sharedToken, syncHeaderLayout]);
 
   if (sharedToken) {
     return <SharedWatchlistView token={sharedToken} />;
   }
 
   const bumpRefresh = () => setRefreshSignal((n) => n + 1);
+
+  const closeNavPopover = () => {
+    const menu = navMenuRef.current;
+    if (menu && menu.hasAttribute('popover') && typeof menu.hidePopover === 'function') {
+      try {
+        if (menu.matches(':popover-open')) {
+          menu.hidePopover();
+        }
+      } catch {
+        // Ignore if already closed
+      }
+    }
+  };
+
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    closeNavPopover();
+  };
+
+  const handleToggleSearch = () => {
+    closeNavPopover();
+    if (tab !== 'watchlist') {
+      setTab('watchlist');
+      setSearchOpen(true);
+      setSearchFocusTick((n) => n + 1);
+      return;
+    }
+    if (searchOpen) {
+      setSearchOpen(false);
+      setSearchQuery('');
+    } else {
+      setSearchOpen(true);
+      setSearchFocusTick((n) => n + 1);
+    }
+  };
+
+  const handleCloseSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery('');
+  };
 
   const handleManualRefresh = async () => {
     setRefreshing(true);
@@ -50,89 +198,214 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="brand">
-          <h1>CurtainCall</h1>
-          <span className="brand-tag">US Streaming &amp; Season Completion Watchlist</span>
-        </div>
+    <div className="app-frame">
+      <header className="site-header" ref={headerRef}>
+        <div className="site-header-inner" ref={headerInnerRef}>
+          <h1 className="brand">
+            <button
+              type="button"
+              className="brand-btn"
+              onClick={() => selectTab('watchlist')}
+            >
+              <BrandMark />
+              <span className="brand-name">CurtainCall</span>
+            </button>
+          </h1>
 
-        <nav className="nav-tabs" aria-label="Main navigation">
-          <button
-            type="button"
-            className={`nav-tab ${tab === 'watchlist' ? 'active' : ''}`}
-            onClick={() => setTab('watchlist')}
-          >
-            Watchlist
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${tab === 'inbox' ? 'active' : ''}`}
-            onClick={() => setTab('inbox')}
-          >
-            Inbox
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${tab === 'settings' ? 'active' : ''}`}
-            onClick={() => setTab('settings')}
-          >
-            Settings
-          </button>
-        </nav>
+          <div className="site-header-right">
+            <nav className="site-nav" aria-label="Main navigation">
+              <button
+                type="button"
+                className="top-icon-btn nav-menu-btn"
+                popoverTarget={navMenuId}
+                popoverTargetAction="toggle"
+                aria-controls={navMenuId}
+                aria-expanded={navMenuOpen}
+                aria-label="Navigation menu"
+                title="Menu"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
+                  <path d="M9 6h11" />
+                  <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+                  <path d="M9 12h11" />
+                  <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+                  <path d="M9 18h11" />
+                </svg>
+              </button>
 
-        <div className="header-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={refreshing}
-            onClick={() => void handleManualRefresh()}
-          >
-            {refreshing ? 'Refreshing…' : 'Refresh Now'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setQuickAddOpen(true)}
-          >
-            + Quick Add
-          </button>
+              <ul id={navMenuId} className="site-nav-list" ref={navMenuRef}>
+                <li>
+                  <button
+                    type="button"
+                    className="nav-tab"
+                    aria-current={tab === 'watchlist' ? 'page' : undefined}
+                    onClick={() => selectTab('watchlist')}
+                  >
+                    Watchlist
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    className="nav-tab"
+                    aria-current={tab === 'inbox' ? 'page' : undefined}
+                    onClick={() => selectTab('inbox')}
+                  >
+                    Inbox
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    className="nav-tab"
+                    aria-current={tab === 'settings' ? 'page' : undefined}
+                    onClick={() => selectTab('settings')}
+                  >
+                    Settings
+                  </button>
+                </li>
+              </ul>
+            </nav>
+
+            <div className="header-actions">
+              <button
+                type="button"
+                className="top-icon-btn top-icon-btn-accent"
+                aria-label="+ Quick Add"
+                title="Quick Add title"
+                onClick={() => setQuickAddOpen(true)}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`top-icon-btn${refreshing ? ' is-spinning' : ''}`}
+                disabled={refreshing}
+                aria-label="Refresh Now"
+                title={refreshing ? 'Refreshing…' : 'Refresh Now'}
+                onClick={() => void handleManualRefresh()}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`top-icon-btn${tab === 'watchlist' && (searchOpen || searchQuery) ? ' is-active' : ''}`}
+                aria-label="Search watchlist"
+                aria-pressed={tab === 'watchlist' && searchOpen}
+                title="Search watchlist"
+                onClick={handleToggleSearch}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
-      <main className="main-content">
-        {banner && (
-          <div className="status-banner info" role="status">
-            {banner}
-          </div>
-        )}
+      <div className="app-shell">
+        <main className="main-content">
+          {banner && (
+            <div className="status-banner info banner-dismissible" role="status">
+              <span>{banner}</span>
+              <button
+                type="button"
+                className="btn-icon-subtle banner-close-btn"
+                aria-label="Dismiss status message"
+                onClick={() => setBanner(null)}
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                  <path
+                    d="M4 4l8 8M12 4l-8 8"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          )}
 
-        {tab === 'watchlist' && (
-          <WatchlistView
-            refreshSignal={refreshSignal}
-            onOpenQuickAdd={() => setQuickAddOpen(true)}
-          />
-        )}
+          {tab === 'watchlist' && (
+            <WatchlistView
+              refreshSignal={refreshSignal}
+              onOpenQuickAdd={() => setQuickAddOpen(true)}
+              searchOpen={searchOpen}
+              searchQuery={searchQuery}
+              searchFocusTick={searchFocusTick}
+              onSearchQueryChange={setSearchQuery}
+              onCloseSearch={handleCloseSearch}
+            />
+          )}
 
-        {tab === 'inbox' && (
-          <InboxView refreshSignal={refreshSignal} onApproved={bumpRefresh} />
-        )}
+          {tab === 'inbox' && (
+            <InboxView refreshSignal={refreshSignal} onApproved={bumpRefresh} />
+          )}
 
-        {tab === 'settings' && <SettingsView onPreferencesChanged={bumpRefresh} />}
-      </main>
+          {tab === 'settings' && <SettingsView onPreferencesChanged={bumpRefresh} />}
+        </main>
 
-      <QuickAddModal
-        open={quickAddOpen}
-        onClose={() => setQuickAddOpen(false)}
-        onAdded={bumpRefresh}
-      />
+        <QuickAddModal
+          open={quickAddOpen}
+          onClose={() => setQuickAddOpen(false)}
+          onAdded={bumpRefresh}
+        />
 
-      <footer className="app-footer">
-        <span>
-          This product uses the TMDB API but is not endorsed or certified by TMDB.
-        </span>
-        <span>US streaming watch provider data powered by JustWatch via TMDB.</span>
-      </footer>
+        <footer className="app-footer">
+          <span>
+            This product uses the TMDB API but is not endorsed or certified by TMDB.
+          </span>
+          <span>US streaming watch provider data powered by JustWatch via TMDB.</span>
+        </footer>
+      </div>
     </div>
   );
 }
+

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_WATCHLIST_VIEW_PREFERENCES,
   UNAVAILABLE_SERVICE_GROUP,
   type DateConfidence,
   type GroupByOption,
+  type MediaType,
   type SortOption,
   type WatchlistGroup,
   type WatchlistItemView,
@@ -11,8 +12,10 @@ import {
   type WatchlistViewPreferences,
 } from '../domain/types';
 import {
-  filterWatchlistGroupsByProvider,
+  countUniqueWatchlistItems,
+  filterWatchlistGroups,
   getSelectableProviders,
+  getWatchlistGenreOptions,
   getWatchlistProviderOptions,
 } from '../domain/grouping';
 import {
@@ -31,6 +34,11 @@ import { WatchlistReorderModal } from './WatchlistReorderModal';
 interface WatchlistViewProps {
   refreshSignal: number;
   onOpenQuickAdd: () => void;
+  searchOpen: boolean;
+  searchQuery: string;
+  searchFocusTick: number;
+  onSearchQueryChange: (query: string) => void;
+  onCloseSearch: () => void;
 }
 
 function formatConfidenceLabel(conf: DateConfidence | null): string {
@@ -350,7 +358,15 @@ function animateFlip(
   }
 }
 
-export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewProps) {
+export function WatchlistView({
+  refreshSignal,
+  onOpenQuickAdd,
+  searchOpen,
+  searchQuery,
+  searchFocusTick,
+  onSearchQueryChange,
+  onCloseSearch,
+}: WatchlistViewProps) {
   const [groupBy, setGroupBy] = useState<GroupByOption>(
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy,
   );
@@ -358,6 +374,8 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const [providerFilter, setProviderFilter] = useState<string>(
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.providerFilter,
   );
+  const [genreFilter, setGenreFilter] = useState<string>('');
+  const [mediaTypeFilter, setMediaTypeFilter] = useState<'' | MediaType>('');
   const [includeAddons, setIncludeAddons] = useState(
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeAddons,
   );
@@ -365,6 +383,7 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeInactive,
   );
   const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
   const [providers, setProviders] = useState<ProviderDto[]>([]);
@@ -380,6 +399,11 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
   const [shareBusy, setShareBusy] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+
+  const filterMenuId = useId();
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasLoadedRef = useRef(false);
   const providersLoadedForSignalRef = useRef<number | null>(null);
@@ -1159,6 +1183,14 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     });
   }, [groups, includeAddons, providerFilter, providers]);
 
+  const genreOptions = useMemo(() => {
+    const derived = getWatchlistGenreOptions(groups);
+    if (!genreFilter || derived.includes(genreFilter)) {
+      return derived;
+    }
+    return [...derived, genreFilter].sort((a, b) => a.localeCompare(b));
+  }, [groups, genreFilter]);
+
   const selectedProviderLabel = useMemo(() => {
     if (!providerFilter) return '';
     return (
@@ -1171,22 +1203,127 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
 
   const visibleGroups = useMemo(
     () =>
-      filterWatchlistGroupsByProvider(groups, providerFilter, {
-        groupBy,
-        includeAddons,
-      }),
-    [groups, providerFilter, groupBy, includeAddons],
+      filterWatchlistGroups(
+        groups,
+        {
+          providerId: providerFilter,
+          genre: genreFilter,
+          mediaType: mediaTypeFilter,
+          searchQuery,
+        },
+        {
+          groupBy,
+          includeAddons,
+        },
+      ),
+    [groups, providerFilter, genreFilter, mediaTypeFilter, searchQuery, groupBy, includeAddons],
   );
+
+  const visibleUniqueCount = useMemo(
+    () => countUniqueWatchlistItems(visibleGroups),
+    [visibleGroups],
+  );
+
+  const hasClientFilters = Boolean(
+    providerFilter || genreFilter || mediaTypeFilter || searchQuery.trim(),
+  );
+
+  const activeControlCount = useMemo(() => {
+    let count = 0;
+    if (groupBy !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy) count += 1;
+    if (sort !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.sort) count += 1;
+    if (providerFilter) count += 1;
+    if (genreFilter) count += 1;
+    if (mediaTypeFilter) count += 1;
+    if (includeAddons !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeAddons) count += 1;
+    if (includeInactive !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeInactive) count += 1;
+    return count;
+  }, [groupBy, sort, providerFilter, genreFilter, mediaTypeFilter, includeAddons, includeInactive]);
+
+  const clearClientFilters = useCallback(() => {
+    if (providerFilter) updateProviderFilter('');
+    setGenreFilter('');
+    setMediaTypeFilter('');
+    if (searchQuery) onSearchQueryChange('');
+  }, [providerFilter, updateProviderFilter, searchQuery, onSearchQueryChange]);
+
+  const resetAllViewControls = useCallback(() => {
+    const nextPrefs: WatchlistViewPreferences = { ...DEFAULT_WATCHLIST_VIEW_PREFERENCES };
+    setGroupBy(nextPrefs.groupBy);
+    setSort(nextPrefs.sort);
+    setProviderFilter(nextPrefs.providerFilter);
+    setIncludeAddons(nextPrefs.includeAddons);
+    setIncludeInactive(nextPrefs.includeInactive);
+    setGenreFilter('');
+    setMediaTypeFilter('');
+    if (searchQuery) onSearchQueryChange('');
+    persistViewPrefs(nextPrefs);
+  }, [persistViewPrefs, searchQuery, onSearchQueryChange]);
+
+  useEffect(() => {
+    if (searchOpen && searchFocusTick > 0) {
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+  }, [searchOpen, searchFocusTick]);
+
+  // Keep aria-expanded in sync with native popover state and position popover when CSS Anchor Positioning is unavailable
+  useEffect(() => {
+    const popover = filterPopoverRef.current;
+    if (!popover) return;
+
+    const positionFallback = () => {
+      if (typeof CSS !== 'undefined' && CSS.supports('position-area', 'block-end')) {
+        return;
+      }
+      const trigger = filterTriggerRef.current;
+      if (!trigger) return;
+      const triggerRect = trigger.getBoundingClientRect();
+      const popRect = popover.getBoundingClientRect();
+      const gap = 8;
+      let top = triggerRect.bottom + gap;
+      if (top + popRect.height > window.innerHeight - 12 && triggerRect.top - gap - popRect.height >= 12) {
+        top = triggerRect.top - gap - popRect.height;
+      }
+      const left = Math.max(
+        12,
+        Math.min(triggerRect.right - popRect.width, window.innerWidth - popRect.width - 12),
+      );
+      popover.style.top = `${Math.round(top)}px`;
+      popover.style.left = `${Math.round(left)}px`;
+    };
+
+    const onToggle = (e: Event) => {
+      const toggleEvent = e as Event & { newState?: string };
+      const isOpen = toggleEvent.newState === 'open';
+      setFilterMenuOpen(isOpen);
+      if (isOpen) {
+        positionFallback();
+      }
+    };
+
+    popover.addEventListener('toggle', onToggle);
+    return () => {
+      popover.removeEventListener('toggle', onToggle);
+    };
+  }, []);
 
   const reorderModalGroup = useMemo(() => {
     if (!reorderModalState || totalGlobalCount < 2) return null;
     return visibleGroups.find((g) => g.key === reorderModalState.groupKey) ?? null;
   }, [reorderModalState, totalGlobalCount, visibleGroups]);
 
-  const reorderModalFilterNote =
-    groupBy !== 'service' && providerFilter && selectedProviderLabel
-      ? `Filtered to ${selectedProviderLabel}.`
-      : undefined;
+  const reorderModalFilterNote = useMemo(() => {
+    const parts: string[] = [];
+    if (groupBy !== 'service' && providerFilter && selectedProviderLabel) {
+      parts.push(selectedProviderLabel);
+    }
+    if (genreFilter) parts.push(genreFilter);
+    if (mediaTypeFilter) parts.push(mediaTypeFilter === 'series' ? 'TV Series' : 'Movies');
+    if (searchQuery.trim()) parts.push(`“${searchQuery.trim()}”`);
+    return parts.length > 0 ? `Filtered to ${parts.join(' · ')}.` : undefined;
+  }, [groupBy, providerFilter, selectedProviderLabel, genreFilter, mediaTypeFilter, searchQuery]);
 
   const copyShareText = useCallback(async (url: string): Promise<boolean> => {
     try {
@@ -1240,79 +1377,459 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
     }
   };
 
+  const summaryText = useMemo(() => {
+    if (loading) return 'Watchlist';
+    if (hasClientFilters) {
+      return `Showing ${visibleUniqueCount} of ${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'}`;
+    }
+    if (includeInactive) {
+      return `${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'} · all states`;
+    }
+    return `You want to see ${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'}`;
+  }, [loading, hasClientFilters, visibleUniqueCount, totalGlobalCount, includeInactive]);
+
+  const ungroupedReorderTarget =
+    groupBy === 'none' && visibleGroups.length === 1 && visibleGroups[0]!.items.length > 1
+      ? visibleGroups[0]!
+      : null;
+
+  const sortLabels: Record<SortOption, string> = {
+    custom: 'Custom Order',
+    score: 'Score',
+    end_date: 'Completion Date',
+    service: 'Service',
+  };
+
+  const groupLabels: Record<GroupByOption, string> = {
+    none: 'None',
+    service: 'Service',
+    end_date: 'Completion Date',
+  };
+
+  const showActiveChips = activeControlCount > 0 || searchQuery.trim().length > 0;
+
   return (
     <section aria-label="Watchlist">
-      <div className="toolbar">
-        <div className="control-group">
-          <label htmlFor="wl-groupby">Group by</label>
-          <select
-            id="wl-groupby"
-            value={groupBy}
-            onChange={(e) => updateGroupBy(e.target.value as GroupByOption)}
+      {(searchOpen || searchQuery.length > 0) && (
+        <div className="watchlist-search-bar">
+          <label htmlFor="wl-search" className="visually-hidden">
+            Filter watchlist by title or note
+          </label>
+          <svg
+            className="watchlist-search-icon"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
           >
-            <option value="none">No Grouping</option>
-            <option value="service">US Streaming Service</option>
-            <option value="end_date">Season Completion Date</option>
-          </select>
-        </div>
-
-        <div className="control-group">
-          <label htmlFor="wl-sort">Sort by</label>
-          <select
-            id="wl-sort"
-            value={sort}
-            onChange={(e) => updateSort(e.target.value as SortOption)}
-          >
-            <option value="custom">Custom Order</option>
-            <option value="score">Recommendation Score</option>
-            <option value="end_date">Season Completion Date</option>
-            <option value="service">Service Name</option>
-          </select>
-        </div>
-
-        <div className="control-group">
-          <label htmlFor="wl-provider">Service</label>
-          <select
-            id="wl-provider"
-            value={providerFilter}
-            onChange={(e) => updateProviderFilter(e.target.value)}
-          >
-            <option value="">All services</option>
-            {providerOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <label className="checkbox-label">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
           <input
-            type="checkbox"
-            checked={includeAddons}
-            onChange={(e) => updateIncludeAddons(e.target.checked)}
+            ref={searchInputRef}
+            id="wl-search"
+            type="search"
+            className="watchlist-search-input"
+            placeholder="Filter watchlist by title or note…"
+            value={searchQuery}
+            onChange={(e) => onSearchQueryChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onCloseSearch();
+              }
+            }}
           />
-          Include add-on channels
-        </label>
+          <button
+            type="button"
+            className="btn-icon-subtle watchlist-search-close"
+            aria-label="Close watchlist search"
+            onClick={onCloseSearch}
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+      )}
 
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={includeInactive}
-            onChange={(e) => updateIncludeInactive(e.target.checked)}
-          />
-          Show completed / dropped
-        </label>
+      <div className="view-subheader">
+        <span className="view-subheader-summary">{summaryText}</span>
 
-        <button
-          type="button"
-          className="btn btn-sm toolbar-share-btn"
-          disabled={shareBusy}
-          onClick={() => void handleShareWatchlist()}
-        >
-          {shareCopied ? 'Link Copied!' : shareBusy ? 'Preparing…' : 'Share'}
-        </button>
+        <div className="view-subheader-actions">
+          {ungroupedReorderTarget && (
+            <button
+              type="button"
+              className="subheader-btn group-reorder-btn"
+              aria-label={`Reorder titles in ${ungroupedReorderTarget.label}`}
+              title={`Reorder titles in ${ungroupedReorderTarget.label}`}
+              onClick={() =>
+                setReorderModalState({
+                  groupKey: ungroupedReorderTarget.key,
+                  focusItemId: null,
+                })
+              }
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m7 15 5 5 5-5" />
+                <path d="m7 9 5-5 5 5" />
+              </svg>
+              <span className="subheader-btn-label">Reorder</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="subheader-icon-btn"
+            disabled={shareBusy}
+            aria-label={shareCopied ? 'Link Copied!' : shareBusy ? 'Preparing share link' : 'Share watchlist'}
+            title={shareCopied ? 'Link Copied!' : 'Share read-only watchlist'}
+            onClick={() => void handleShareWatchlist()}
+          >
+            {shareCopied ? (
+              <svg
+                viewBox="0 0 24 24"
+                width="17"
+                height="17"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+            ) : (
+              <svg
+                viewBox="0 0 24 24"
+                width="17"
+                height="17"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+                <polyline points="16 6 12 2 8 6" />
+                <line x1="12" y1="2" x2="12" y2="15" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            ref={filterTriggerRef}
+            type="button"
+            className={`subheader-icon-btn filter-menu-trigger${activeControlCount > 0 ? ' has-active-filters' : ''}`}
+            popoverTarget={filterMenuId}
+            popoverTargetAction="toggle"
+            aria-controls={filterMenuId}
+            aria-expanded={filterMenuOpen}
+            aria-label="Filters and sorting"
+            title="Filters and sorting"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="3" y1="8" x2="21" y2="8" />
+              <circle cx="9" cy="8" r="2.2" fill="currentColor" />
+              <line x1="3" y1="16" x2="21" y2="16" />
+              <circle cx="15" cy="16" r="2.2" fill="currentColor" />
+            </svg>
+            {activeControlCount > 0 && (
+              <span className="filter-badge" aria-hidden="true">
+                {activeControlCount}
+              </span>
+            )}
+          </button>
+
+          <div
+            ref={filterPopoverRef}
+            id={filterMenuId}
+            popover="auto"
+            className="filter-popover"
+            role="region"
+            aria-label="Filter and sort options"
+          >
+            <div className="filter-menu-row">
+              <label htmlFor="wl-visibility" className="filter-menu-label filter-menu-icon-label">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="17"
+                  height="17"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+                  <circle cx="12" cy="12" r="2.5" />
+                </svg>
+                <span>Visibility</span>
+              </label>
+              <select
+                id="wl-visibility"
+                className="filter-menu-select"
+                value={includeInactive ? 'all' : 'active'}
+                onChange={(e) => updateIncludeInactive(e.target.value === 'all')}
+              >
+                <option value="active">Active only</option>
+                <option value="all">Include completed / dropped</option>
+              </select>
+            </div>
+
+            <div className="filter-menu-row">
+              <label htmlFor="wl-sort" className="filter-menu-label">
+                Sort by
+              </label>
+              <select
+                id="wl-sort"
+                className="filter-menu-select"
+                value={sort}
+                onChange={(e) => updateSort(e.target.value as SortOption)}
+              >
+                <option value="custom">Custom Order</option>
+                <option value="score">Recommendation Score</option>
+                <option value="end_date">Season Completion Date</option>
+                <option value="service">Service Name</option>
+              </select>
+            </div>
+
+            <div className="filter-menu-row">
+              <label htmlFor="wl-groupby" className="filter-menu-label">
+                Group by
+              </label>
+              <select
+                id="wl-groupby"
+                className="filter-menu-select"
+                value={groupBy}
+                onChange={(e) => updateGroupBy(e.target.value as GroupByOption)}
+              >
+                <option value="none">No Grouping</option>
+                <option value="service">US Streaming Service</option>
+                <option value="end_date">Season Completion Date</option>
+              </select>
+            </div>
+
+            <div className="filter-menu-row">
+              <label htmlFor="wl-provider" className="filter-menu-label">
+                Service
+              </label>
+              <select
+                id="wl-provider"
+                className="filter-menu-select"
+                value={providerFilter}
+                onChange={(e) => updateProviderFilter(e.target.value)}
+              >
+                <option value="">All services</option>
+                {providerOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-menu-row">
+              <label htmlFor="wl-genre" className="filter-menu-label">
+                Genre
+              </label>
+              <select
+                id="wl-genre"
+                className="filter-menu-select"
+                value={genreFilter}
+                onChange={(e) => setGenreFilter(e.target.value)}
+              >
+                <option value="">All genres</option>
+                {genreOptions.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-menu-row">
+              <label htmlFor="wl-media-type" className="filter-menu-label">
+                Type
+              </label>
+              <select
+                id="wl-media-type"
+                className="filter-menu-select"
+                value={mediaTypeFilter}
+                onChange={(e) => setMediaTypeFilter(e.target.value as '' | MediaType)}
+              >
+                <option value="">All types</option>
+                <option value="series">TV Series</option>
+                <option value="movie">Movies</option>
+              </select>
+            </div>
+
+            <div className="filter-menu-divider" />
+
+            <label className="filter-menu-checkbox">
+              <input
+                type="checkbox"
+                checked={includeAddons}
+                onChange={(e) => updateIncludeAddons(e.target.checked)}
+              />
+              <span>Include add-on channels</span>
+            </label>
+
+            {activeControlCount > 0 && (
+              <div className="filter-menu-footer">
+                <button
+                  type="button"
+                  className="filter-reset-btn"
+                  onClick={resetAllViewControls}
+                >
+                  Reset to defaults
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      {showActiveChips && (
+        <div className="active-filters-bar" aria-label="Active view controls">
+          {groupBy !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy && (
+            <span className="filter-pill">
+              Group: {groupLabels[groupBy]}
+              <button
+                type="button"
+                aria-label="Clear grouping"
+                onClick={() => updateGroupBy(DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {sort !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.sort && (
+            <span className="filter-pill">
+              Sort: {sortLabels[sort]}
+              <button
+                type="button"
+                aria-label="Reset sort to Custom Order"
+                onClick={() => updateSort(DEFAULT_WATCHLIST_VIEW_PREFERENCES.sort)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {providerFilter && (
+            <span className="filter-pill">
+              Service: {selectedProviderLabel}
+              <button
+                type="button"
+                aria-label={`Clear ${selectedProviderLabel} filter`}
+                onClick={() => updateProviderFilter('')}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {genreFilter && (
+            <span className="filter-pill">
+              Genre: {genreFilter}
+              <button
+                type="button"
+                aria-label={`Clear ${genreFilter} genre filter`}
+                onClick={() => setGenreFilter('')}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {mediaTypeFilter && (
+            <span className="filter-pill">
+              Type: {mediaTypeFilter === 'series' ? 'TV Series' : 'Movies'}
+              <button
+                type="button"
+                aria-label="Clear media type filter"
+                onClick={() => setMediaTypeFilter('')}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {includeAddons && (
+            <span className="filter-pill">
+              Add-ons
+              <button
+                type="button"
+                aria-label="Exclude add-on channels"
+                onClick={() => updateIncludeAddons(false)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {includeInactive && (
+            <span className="filter-pill">
+              Incl. completed / dropped
+              <button
+                type="button"
+                aria-label="Show active titles only"
+                onClick={() => updateIncludeInactive(false)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {searchQuery.trim() && (
+            <span className="filter-pill">
+              Search: &ldquo;{searchQuery.trim()}&rdquo;
+              <button
+                type="button"
+                aria-label="Clear search query"
+                onClick={() => onSearchQueryChange('')}
+              >
+                ×
+              </button>
+            </span>
+          )}
+          <button
+            type="button"
+            className="filter-clear-all"
+            onClick={resetAllViewControls}
+          >
+            Reset
+          </button>
+        </div>
+      )}
 
       {shareUrl && (
         <div className="status-banner info share-banner" role="status">
@@ -1397,39 +1914,45 @@ export function WatchlistView({ refreshSignal, onOpenQuickAdd }: WatchlistViewPr
         </div>
       ) : visibleGroups.length === 0 ? (
         <div className="empty-state">
-          <h3>No titles match {selectedProviderLabel}</h3>
-          <p>Try choosing another service provider or clear the filter to view your full watchlist.</p>
+          <h3>
+            {providerFilter && !genreFilter && !mediaTypeFilter && !searchQuery.trim()
+              ? `No titles match ${selectedProviderLabel}`
+              : 'No titles match your current filters'}
+          </h3>
+          <p>Try adjusting your filters or clear them to view your full watchlist.</p>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => updateProviderFilter('')}
+            onClick={clearClientFilters}
           >
-            Clear filter
+            Clear filters
           </button>
         </div>
       ) : (
         visibleGroups.map((group) => (
           <div className="group-section" key={group.key}>
-            <div className="group-header">
-              <h2>{group.label}</h2>
-              <div className="group-header-meta">
-                <span className="group-count">
-                  {group.items.length} {group.items.length === 1 ? 'title' : 'titles'}
-                </span>
-                {group.items.length > 1 && (
-                  <button
-                    type="button"
-                    className="btn btn-sm group-reorder-btn"
-                    aria-label={`Reorder titles in ${group.label}`}
-                    onClick={() =>
-                      setReorderModalState({ groupKey: group.key, focusItemId: null })
-                    }
-                  >
-                    Reorder
-                  </button>
-                )}
+            {groupBy !== 'none' && (
+              <div className="group-header">
+                <h2>{group.label}</h2>
+                <div className="group-header-meta">
+                  <span className="group-count">
+                    {group.items.length} {group.items.length === 1 ? 'title' : 'titles'}
+                  </span>
+                  {group.items.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm group-reorder-btn"
+                      aria-label={`Reorder titles in ${group.label}`}
+                      onClick={() =>
+                        setReorderModalState({ groupKey: group.key, focusItemId: null })
+                      }
+                    >
+                      Reorder
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             <div
               className="card-grid"
