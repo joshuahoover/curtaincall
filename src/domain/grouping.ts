@@ -3,6 +3,7 @@ import {
   ALL_TITLES_GROUP_LABEL,
   EndDateBucket,
   GroupByOption,
+  MediaType,
   MonetizationType,
   SortOption,
   SyncStatus,
@@ -419,4 +420,86 @@ export function filterWatchlistGroupsByProvider(
     }))
     .filter((group) => group.items.length > 0);
 }
+
+export function getWatchlistGenreOptions(groups: WatchlistGroup[]): string[] {
+  const genres = new Set<string>();
+  const seenItemIds = new Set<string>();
+
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (seenItemIds.has(item.id)) continue;
+      seenItemIds.add(item.id);
+      for (const genre of item.genres) {
+        const trimmed = genre.trim();
+        if (trimmed) genres.add(trimmed);
+      }
+    }
+  }
+
+  return [...genres].sort((a, b) => a.localeCompare(b));
+}
+
+export interface WatchlistClientFilters {
+  providerId?: string;
+  genre?: string;
+  mediaType?: '' | MediaType;
+  searchQuery?: string;
+}
+
+export function filterWatchlistGroups(
+  groups: WatchlistGroup[],
+  filters: WatchlistClientFilters,
+  options: {
+    groupBy: GroupByOption;
+    includeAddons: boolean;
+    includeRentBuy?: boolean;
+  },
+): WatchlistGroup[] {
+  let result = filters.providerId
+    ? filterWatchlistGroupsByProvider(groups, filters.providerId, options)
+    : groups;
+
+  const genre = filters.genre?.trim() ?? '';
+  const mediaType = filters.mediaType ?? '';
+  const query = filters.searchQuery?.trim().toLowerCase() ?? '';
+
+  if (!genre && !mediaType && !query) {
+    return result;
+  }
+
+  result = result
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (genre && !item.genres.includes(genre)) {
+          return false;
+        }
+        if (mediaType && item.mediaType !== mediaType) {
+          return false;
+        }
+        if (query) {
+          const matchesName = item.name.toLowerCase().includes(query);
+          const matchesNotes = item.notes?.toLowerCase().includes(query) ?? false;
+          if (!matchesName && !matchesNotes) {
+            return false;
+          }
+        }
+        return true;
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  return result;
+}
+
+export function countUniqueWatchlistItems(groups: WatchlistGroup[]): number {
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const item of group.items) {
+      seen.add(item.id);
+    }
+  }
+  return seen.size;
+}
+
 

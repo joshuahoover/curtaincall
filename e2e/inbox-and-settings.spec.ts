@@ -1,4 +1,13 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures/testFixtures';
+
+async function navigateToTab(page: Page, tabName: 'Watchlist' | 'Inbox' | 'Settings') {
+  const menuBtn = page.getByRole('button', { name: 'Navigation menu' });
+  if (await menuBtn.isVisible()) {
+    await menuBtn.click();
+  }
+  await page.getByRole('button', { name: tabName, exact: true }).click();
+}
 
 test.describe('Inbox and Settings flows', () => {
   test('reviews inbox suggestions, approves to watchlist, and dismisses remaining item', async ({
@@ -7,7 +16,7 @@ test.describe('Inbox and Settings flows', () => {
   }) => {
     await page.goto('/');
 
-    await page.getByRole('button', { name: 'Inbox' }).click();
+    await navigateToTab(page, 'Inbox');
     const slowHorsesCard = page.locator('article.card', { hasText: 'Slow Horses' });
     const andorCard = page.locator('article.card', { hasText: 'Andor' });
 
@@ -25,7 +34,7 @@ test.describe('Inbox and Settings flows', () => {
     await expect(page.getByRole('heading', { name: 'No pending suggestions' })).toBeVisible();
 
     // Verify approved suggestion now appears on the Watchlist
-    await page.getByRole('button', { name: 'Watchlist' }).click();
+    await navigateToTab(page, 'Watchlist');
     await expect(page.getByRole('link', { name: 'Slow Horses' })).toBeVisible();
   });
 
@@ -35,7 +44,7 @@ test.describe('Inbox and Settings flows', () => {
   }) => {
     await page.goto('/');
 
-    await page.getByRole('button', { name: 'Settings' }).click();
+    await navigateToTab(page, 'Settings');
     await expect(page.getByRole('heading', { name: 'Preferred Streaming Services' })).toBeVisible();
     await captureSnapshot('settings-default');
 

@@ -220,6 +220,10 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
 
   return (
     <section className="settings-grid" aria-label="Settings">
+      <div className="view-subheader">
+        <span className="view-subheader-summary">Settings &amp; Sources</span>
+      </div>
+
       {(error ?? seedError) && (
         <div className="status-banner error" role="alert">
           {error ?? seedError}
