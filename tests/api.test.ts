@@ -26,6 +26,7 @@ async function clearMutableTables() {
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM preferred_providers'),
     env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare('DELETE FROM email_otp_codes'),
     env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
     env.DB.prepare("UPDATE users SET display_name = 'Joshua', password_hash = NULL, role = 'admin' WHERE id = 'owner-legacy'"),
   ]);
@@ -1147,10 +1148,24 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     ]);
   });
 
-  it('supports public sign-up, login, logout, profile/password updates, strict multi-user isolation, and admin-only refresh', async () => {
+  it('supports passwordless email OTP sign-up/sign-in, logout, profile/password updates, strict multi-user isolation, and admin-only refresh', async () => {
     const testEnv = makeTestEnv({
       CF_ACCESS_TEAM_DOMAIN: undefined,
       CF_ACCESS_AUD: undefined,
+    });
+
+    const sentEmails: Array<{ to: string; code: string; expiresInMinutes: number }> = [];
+    let currentNow = new Date('2026-12-26T12:00:00Z');
+    const otpApp = createApp({
+      createTmdb: () => new TmdbAdapter('test-token', makeMockTmdbFetch()),
+      createRss: () =>
+        new RssSourceAdapter(async () => new Response(rssPodcastXml, { status: 200 })),
+      createEmailSender: () => async (msg) => {
+        sentEmails.push(msg);
+      },
+      jwtVerifier: async (token) =>
+        token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
+      now: () => currentNow,
     });
 
     const extractCookie = (res: Response): string => {
@@ -1163,60 +1178,124 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       return pair;
     };
 
+    const requestAndVerifyOtp = async (email: string, displayName?: string) => {
+      const reqRes = await otpApp.fetch(
+        new Request('https://app.example.com/api/auth/otp/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+          body: JSON.stringify({ email, display_name: displayName }),
+        }),
+        testEnv,
+      );
+      expect(reqRes.status).toBe(200);
+      const latestEmail = sentEmails[sentEmails.length - 1]!;
+      expect(latestEmail.to).toBe(email.trim().toLowerCase());
+      expect(latestEmail.code).toMatch(/^\d{6}$/);
+
+      const verifyRes = await otpApp.fetch(
+        new Request('https://app.example.com/api/auth/otp/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+          body: JSON.stringify({ email, code: latestEmail.code }),
+        }),
+        testEnv,
+      );
+      expect(verifyRes.status).toBe(200);
+      return { verifyRes, code: latestEmail.code };
+    };
+
     // Unauthenticated /api/auth/me returns 200 { user: null, accessLoginEnabled: false }
-    const anonMe = await app.fetch(new Request('https://app.example.com/api/auth/me'), testEnv);
+    const anonMe = await otpApp.fetch(new Request('https://app.example.com/api/auth/me'), testEnv);
     expect(anonMe.status).toBe(200);
     expect(await anonMe.json()).toEqual({ user: null, accessLoginEnabled: false });
 
-    // Sign up Alice (member)
-    const aliceSignup = await app.fetch(
+    // Legacy unverified password signup is retired (410 Gone)
+    const legacySignup = await otpApp.fetch(
       new Request('https://app.example.com/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
         body: JSON.stringify({
-          email: 'Alice@Example.com',
+          email: 'bypass@example.com',
           password: 'correct horse battery',
-          display_name: 'Alice',
         }),
       }),
       testEnv,
     );
-    expect(aliceSignup.status).toBe(201);
+    expect(legacySignup.status).toBe(410);
+
+    // Sign up Alice via verified email OTP
+    const { verifyRes: aliceSignup, code: aliceCode } = await requestAndVerifyOtp(
+      'Alice@Example.com',
+      'Alice',
+    );
     const aliceCookie = extractCookie(aliceSignup);
     const aliceBody = (await aliceSignup.json()) as {
       user: { id: string; email: string; displayName: string; role: string; hasPassword: boolean };
+      isNewUser: boolean;
     };
+    expect(aliceBody.isNewUser).toBe(true);
     expect(aliceBody.user.email).toBe('alice@example.com');
     expect(aliceBody.user.displayName).toBe('Alice');
     expect(aliceBody.user.role).toBe('member');
-    expect(aliceBody.user.hasPassword).toBe(true);
+    expect(aliceBody.user.hasPassword).toBe(false);
 
-    // Duplicate sign-up is rejected with 409
-    const dupSignup = await app.fetch(
-      new Request('https://app.example.com/api/auth/signup', {
+    // Replaying the same OTP code is rejected with 401
+    const replayRes = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/otp/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
-        body: JSON.stringify({ email: 'alice@example.com', password: 'another-password' }),
+        body: JSON.stringify({ email: 'alice@example.com', code: aliceCode }),
       }),
       testEnv,
     );
-    expect(dupSignup.status).toBe(409);
+    expect(replayRes.status).toBe(401);
 
-    // Sign up Bob (member)
-    const bobSignup = await app.fetch(
-      new Request('https://app.example.com/api/auth/signup', {
+    // Cooldown rejects rapid repeat OTP requests (429)
+    const firstBobReq = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/otp/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
-        body: JSON.stringify({
-          email: 'bob@example.com',
-          password: 'bob-secret-password',
-          display_name: 'Bob',
-        }),
+        body: JSON.stringify({ email: 'bob@example.com', display_name: 'Bob' }),
       }),
       testEnv,
     );
-    expect(bobSignup.status).toBe(201);
+    expect(firstBobReq.status).toBe(200);
+    const rapidBobReq = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/otp/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({ email: 'bob@example.com' }),
+      }),
+      testEnv,
+    );
+    expect(rapidBobReq.status).toBe(429);
+
+    // Verify Bob's code (creates account)
+    const bobCode = sentEmails[sentEmails.length - 1]!.code;
+    const bobWrongCode = bobCode === '000000' ? '111111' : '000000';
+    const badBobVerify = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({ email: 'bob@example.com', code: bobWrongCode }),
+      }),
+      testEnv,
+    );
+    expect(badBobVerify.status).toBe(401);
+
+    const bobSignup = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({ email: 'bob@example.com', code: bobCode }),
+      }),
+      testEnv,
+    );
+    expect(bobSignup.status).toBe(200);
     const bobCookie = extractCookie(bobSignup);
+
+    // Advance clock past cooldown so subsequent OTP requests succeed
+    currentNow = new Date(currentNow.getTime() + 65_000);
 
     const aliceHeaders = {
       Cookie: aliceCookie,
@@ -1230,7 +1309,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     };
 
     // Non-admin member gets 403 on POST /api/admin/refresh
-    const memberRefresh = await app.fetch(
+    const memberRefresh = await otpApp.fetch(
       new Request('https://app.example.com/api/admin/refresh', {
         method: 'POST',
         headers: aliceHeaders,
@@ -1240,7 +1319,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(memberRefresh.status).toBe(403);
 
     // Alice adds Severance to her watchlist
-    const aliceAdd = await app.fetch(
+    const aliceAdd = await otpApp.fetch(
       new Request('https://app.example.com/api/watchlist', {
         method: 'POST',
         headers: aliceHeaders,
@@ -1252,7 +1331,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     const aliceItem = ((await aliceAdd.json()) as { item: { id: string } }).item;
 
     // Bob sees an empty watchlist (strict isolation)
-    const bobList = await app.fetch(
+    const bobList = await otpApp.fetch(
       new Request('https://app.example.com/api/watchlist', { headers: { Cookie: bobCookie } }),
       testEnv,
     );
@@ -1261,7 +1340,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(bobGroups).toEqual([]);
 
     // Bob cannot PATCH, DELETE, or reorder Alice's watchlist item
-    const idorPatch = await app.fetch(
+    const idorPatch = await otpApp.fetch(
       new Request(`https://app.example.com/api/watchlist/${aliceItem.id}`, {
         method: 'PATCH',
         headers: bobHeaders,
@@ -1271,7 +1350,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(idorPatch.status).toBe(404);
 
-    const idorDelete = await app.fetch(
+    const idorDelete = await otpApp.fetch(
       new Request(`https://app.example.com/api/watchlist/${aliceItem.id}`, {
         method: 'DELETE',
         headers: bobHeaders,
@@ -1280,7 +1359,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(idorDelete.status).toBe(404);
 
-    const idorOrder = await app.fetch(
+    const idorOrder = await otpApp.fetch(
       new Request('https://app.example.com/api/watchlist/order', {
         method: 'PUT',
         headers: bobHeaders,
@@ -1291,7 +1370,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(idorOrder.status).toBe(400);
 
     // Bob can also add Severance (reuses shared title, gets his own watchlist row)
-    const bobAdd = await app.fetch(
+    const bobAdd = await otpApp.fetch(
       new Request('https://app.example.com/api/watchlist', {
         method: 'POST',
         headers: bobHeaders,
@@ -1302,7 +1381,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(bobAdd.status).toBe(201);
 
     // Alice's share link shows only Alice's list with Alice's display name
-    const aliceShareRes = await app.fetch(
+    const aliceShareRes = await otpApp.fetch(
       new Request('https://app.example.com/api/watchlist/share', {
         method: 'POST',
         headers: aliceHeaders,
@@ -1310,7 +1389,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       testEnv,
     );
     const { token: aliceToken } = (await aliceShareRes.json()) as { token: string };
-    const sharedAliceRes = await app.fetch(
+    const sharedAliceRes = await otpApp.fetch(
       new Request(`https://app.example.com/api/shared/watchlist/${aliceToken}`),
       testEnv,
     );
@@ -1323,8 +1402,8 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(sharedAlice.watchlist).toHaveLength(1);
     expect(sharedAlice.watchlist[0]?.notes).toBe('Alice secret note');
 
-    // Profile update + password change + login verification
-    const profileRes = await app.fetch(
+    // Profile update + setting initial password + password change + login verification
+    const profileRes = await otpApp.fetch(
       new Request('https://app.example.com/api/auth/profile', {
         method: 'PATCH',
         headers: aliceHeaders,
@@ -1337,7 +1416,19 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       'Alice Wonder',
     );
 
-    const wrongPwChange = await app.fetch(
+    const setInitialPw = await otpApp.fetch(
+      new Request('https://app.example.com/api/auth/password', {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({
+          new_password: 'correct horse battery',
+        }),
+      }),
+      testEnv,
+    );
+    expect(setInitialPw.status).toBe(200);
+
+    const wrongPwChange = await otpApp.fetch(
       new Request('https://app.example.com/api/auth/password', {
         method: 'POST',
         headers: aliceHeaders,
@@ -1350,7 +1441,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(wrongPwChange.status).toBe(401);
 
-    const okPwChange = await app.fetch(
+    const okPwChange = await otpApp.fetch(
       new Request('https://app.example.com/api/auth/password', {
         method: 'POST',
         headers: aliceHeaders,

@@ -479,6 +479,49 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
       return;
     }
 
+    if (pathname === '/api/auth/otp/request' && method === 'POST') {
+      const body = request.postDataJSON() as { email: string };
+      const email = body.email.trim().toLowerCase();
+      await fulfillJson(route, {
+        ok: true,
+        email,
+        expiresInSeconds: 600,
+        cooldownSeconds: 60,
+      });
+      return;
+    }
+
+    if (pathname === '/api/auth/otp/verify' && method === 'POST') {
+      const body = request.postDataJSON() as { email: string; code: string; display_name?: string };
+      const email = body.email.trim().toLowerCase();
+      if (body.code.trim() !== '123456') {
+        await fulfillJson(
+          route,
+          { error: 'Invalid verification code. Please try again.', code: 'UNAUTHORIZED' },
+          401,
+        );
+        return;
+      }
+      let existing = state.accounts.find((a) => a.user.email === email);
+      let isNewUser = false;
+      if (!existing) {
+        isNewUser = true;
+        const user: AuthUser = {
+          id: `user-${++idCounter}`,
+          email,
+          displayName: body.display_name?.trim() || email.split('@')[0] || 'Member',
+          role: 'member',
+          hasPassword: false,
+          createdAt: '2026-06-15T12:00:00Z',
+        };
+        existing = { user, password: '' };
+        state.accounts.push(existing);
+      }
+      state.currentUser = existing.user;
+      await fulfillJson(route, { user: existing.user, isNewUser });
+      return;
+    }
+
     if (pathname === '/api/auth/signup' && method === 'POST') {
       const body = request.postDataJSON() as {
         email: string;

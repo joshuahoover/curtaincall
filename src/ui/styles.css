@@ -2422,6 +2422,23 @@ dialog.reorder-dialog {
   margin-top: 4px;
 }
 
+.auth-otp-input {
+  text-align: center;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.35em;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 16px;
+}
+
+.auth-otp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .auth-owner-footer {
   padding-top: 12px;
   border-top: 1px solid var(--border);

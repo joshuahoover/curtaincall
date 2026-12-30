@@ -1,9 +1,9 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import type { AuthUser } from '../domain/types';
 import { api } from './api';
 import { BrandMark } from './BrandMark';
 
-type AuthMode = 'signin' | 'signup';
+type AuthStep = 'email' | 'code';
 
 interface AuthViewProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -11,42 +11,81 @@ interface AuthViewProps {
 }
 
 export function AuthView({ onAuthenticated, accessLoginEnabled = false }: AuthViewProps) {
-  const [mode, setMode] = useState<AuthMode>('signin');
+  const [step, setStep] = useState<AuthStep>('email');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [code, setCode] = useState('');
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const switchMode = (next: AuthMode) => {
-    setMode(next);
+  useEffect(() => {
+    if (cooldownRemaining <= 0) return;
+    const timer = window.setTimeout(() => {
+      setCooldownRemaining((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldownRemaining]);
+
+  const handleRequestCode = async (e: FormEvent) => {
+    e.preventDefault();
     setError(null);
-    setShowPassword(false);
+    setNotice(null);
+    setSubmitting(true);
+    const trimmedEmail = email.trim();
+    try {
+      const res = await api.requestEmailOtp({ email: trimmedEmail });
+      setEmail(res.email);
+      setCode('');
+      setStep('code');
+      setCooldownRemaining(res.cooldownSeconds);
+      setNotice(`We sent a 6-digit code to ${res.email}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send sign-in code');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleResendCode = async () => {
+    if (cooldownRemaining > 0 || resending) return;
+    setError(null);
+    setNotice(null);
+    setResending(true);
+    try {
+      const res = await api.requestEmailOtp({ email: email.trim() });
+      setCooldownRemaining(res.cooldownSeconds);
+      setNotice(`Sent a new code to ${res.email}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend sign-in code');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      const res =
-        mode === 'signup'
-          ? await api.signup({
-              email: email.trim(),
-              password,
-              display_name: displayName.trim() || undefined,
-            })
-          : await api.login({
-              email: email.trim(),
-              password,
-            });
+      const res = await api.verifyEmailOtp({
+        email: email.trim(),
+        code: code.trim(),
+      });
       onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
+      setError(err instanceof Error ? err.message : 'Verification failed');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleChangeEmail = () => {
+    setStep('email');
+    setCode('');
+    setError(null);
+    setNotice(null);
   };
 
   return (
@@ -65,34 +104,13 @@ export function AuthView({ onAuthenticated, accessLoginEnabled = false }: AuthVi
           <section className="panel auth-card" aria-labelledby="auth-heading">
             <div className="auth-card-header">
               <h2 id="auth-heading" className="auth-heading">
-                {mode === 'signin' ? 'Sign in to CurtainCall' : 'Create your account'}
+                {step === 'email' ? 'Sign in to CurtainCall' : 'Check your email'}
               </h2>
               <p className="card-meta auth-subtitle">
-                {mode === 'signin'
-                  ? 'Track season finales, streaming availability, and critic picks in one place.'
-                  : 'Start your personal TV & movie watchlist with automatic finale and service tracking.'}
+                {step === 'email'
+                  ? 'Enter your email to receive a one-time sign-in code. No password required — new accounts are created automatically.'
+                  : `Enter the 6-digit code sent to ${email} to continue.`}
               </p>
-            </div>
-
-            <div className="auth-mode-switch" role="tablist" aria-label="Authentication mode">
-              <button
-                type="button"
-                role="tab"
-                className={`auth-mode-btn${mode === 'signin' ? ' is-active' : ''}`}
-                aria-selected={mode === 'signin'}
-                onClick={() => switchMode('signin')}
-              >
-                Sign in
-              </button>
-              <button
-                type="button"
-                role="tab"
-                className={`auth-mode-btn${mode === 'signup' ? ' is-active' : ''}`}
-                aria-selected={mode === 'signup'}
-                onClick={() => switchMode('signup')}
-              >
-                Create account
-              </button>
             </div>
 
             {error && (
@@ -101,21 +119,27 @@ export function AuthView({ onAuthenticated, accessLoginEnabled = false }: AuthVi
               </div>
             )}
 
-            {mode === 'signin' ? (
+            {notice && !error && (
+              <div className="status-banner success" role="status">
+                {notice}
+              </div>
+            )}
+
+            {step === 'email' ? (
               <form
-                key="signin-form"
+                key="otp-email-form"
                 className="auth-form"
-                onSubmit={(e) => void handleSubmit(e)}
+                onSubmit={(e) => void handleRequestCode(e)}
               >
                 <div className="auth-field">
-                  <label htmlFor="signin-email">Email address</label>
+                  <label htmlFor="auth-email">Email address</label>
                   <input
-                    id="signin-email"
+                    id="auth-email"
                     name="email"
                     type="email"
-                    autoComplete="username"
+                    autoComplete="email"
                     spellCheck={false}
-                    enterKeyHint="next"
+                    enterKeyHint="done"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -126,132 +150,76 @@ export function AuthView({ onAuthenticated, accessLoginEnabled = false }: AuthVi
                   </span>
                 </div>
 
-                <div className="auth-field">
-                  <div className="auth-label-row">
-                    <label htmlFor="signin-password">Password</label>
-                    <button
-                      type="button"
-                      className="auth-toggle-pw"
-                      aria-pressed={showPassword}
-                      aria-controls="signin-password"
-                      onClick={() => setShowPassword((v) => !v)}
-                    >
-                      {showPassword ? 'Hide password' : 'Show password'}
-                    </button>
-                  </div>
-                  <input
-                    id="signin-password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    enterKeyHint="done"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </div>
-
                 <button
                   type="submit"
                   className="btn btn-primary auth-submit-btn"
                   disabled={submitting}
                 >
-                  {submitting ? 'Signing in…' : 'Sign in'}
+                  {submitting ? 'Sending code…' : 'Send sign-in code'}
                 </button>
               </form>
             ) : (
               <form
-                key="signup-form"
+                key="otp-code-form"
                 className="auth-form"
-                onSubmit={(e) => void handleSubmit(e)}
+                onSubmit={(e) => void handleVerifyCode(e)}
               >
                 <div className="auth-field">
-                  <label htmlFor="signup-email">Email address</label>
-                  <span id="signup-email-hint" className="auth-field-hint">
-                    Format: you@example.com
-                  </span>
+                  <label htmlFor="auth-otp-code">6-digit verification code</label>
                   <input
-                    id="signup-email"
-                    name="email"
-                    type="email"
-                    autoComplete="username"
-                    spellCheck={false}
-                    enterKeyHint="next"
-                    required
-                    aria-describedby="signup-email-hint"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                  />
-                  <span className="auth-field-error" aria-hidden="true">
-                    Enter an email address in the format you@example.com.
-                  </span>
-                </div>
-
-                <div className="auth-field">
-                  <div className="auth-label-row">
-                    <label htmlFor="signup-password">Password</label>
-                    <button
-                      type="button"
-                      className="auth-toggle-pw"
-                      aria-pressed={showPassword}
-                      aria-controls="signup-password"
-                      onClick={() => setShowPassword((v) => !v)}
-                    >
-                      {showPassword ? 'Hide password' : 'Show password'}
-                    </button>
-                  </div>
-                  <span id="signup-password-hint" className="auth-field-hint">
-                    At least 8 characters
-                  </span>
-                  <input
-                    id="signup-password"
-                    name="new-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    enterKeyHint="next"
-                    minLength={8}
-                    maxLength={128}
-                    required
-                    aria-describedby="signup-password-hint"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                  <span className="auth-field-error" aria-hidden="true">
-                    Password must be at least 8 characters long.
-                  </span>
-                </div>
-
-                <div className="auth-field">
-                  <label htmlFor="signup-name">Display name (optional)</label>
-                  <span id="signup-name-hint" className="auth-field-hint">
-                    Shown on your shared watchlist link
-                  </span>
-                  <input
-                    id="signup-name"
-                    name="name"
+                    id="auth-otp-code"
+                    name="one-time-code"
                     type="text"
-                    autoComplete="name"
+                    className="auth-otp-input"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
                     enterKeyHint="done"
-                    maxLength={60}
-                    aria-describedby="signup-name-hint"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Your name"
+                    required
+                    autoFocus
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
                   />
+                  <span className="auth-field-hint">
+                    The code expires in 10 minutes.
+                  </span>
                 </div>
 
                 <button
                   type="submit"
                   className="btn btn-primary auth-submit-btn"
-                  disabled={submitting}
+                  disabled={submitting || code.length !== 6}
                 >
-                  {submitting ? 'Creating account…' : 'Create account'}
+                  {submitting ? 'Verifying…' : 'Verify & sign in'}
                 </button>
+
+                <div className="auth-otp-actions">
+                  <button
+                    type="button"
+                    className="auth-toggle-pw"
+                    onClick={() => void handleResendCode()}
+                    disabled={cooldownRemaining > 0 || resending}
+                  >
+                    {resending
+                      ? 'Sending…'
+                      : cooldownRemaining > 0
+                        ? `Resend code (${cooldownRemaining}s)`
+                        : 'Resend code'}
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-toggle-pw"
+                    onClick={handleChangeEmail}
+                  >
+                    Use a different email
+                  </button>
+                </div>
               </form>
             )}
 
-            {accessLoginEnabled && mode === 'signin' && (
+            {accessLoginEnabled && step === 'email' && (
               <div className="auth-owner-footer">
                 <a className="auth-owner-link" href="/api/auth/access-login">
                   Site owner? Sign in with Cloudflare Access

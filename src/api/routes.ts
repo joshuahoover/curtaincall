@@ -53,19 +53,34 @@ import {
   toAuthUser,
 } from './auth';
 import {
+  createCloudflareEmailSender,
+  DEFAULT_EMAIL_FROM,
+  type EmailSender,
+} from './email';
+import {
   deriveDefaultDisplayName,
+  generateOtpCode,
   generateSessionToken,
+  hashOtpCode,
   hashPassword,
   hashSessionToken,
   isValidEmail,
+  isValidOtpCodeFormat,
   normalizeEmail,
+  normalizeOtpCode,
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_REQUESTS_PER_HOUR,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  OTP_TTL_SECONDS,
   validatePassword,
+  verifyOtpCode,
   verifyPassword,
 } from './password';
 
 export interface AppDependencies {
   createTmdb?: (env: Env) => MetadataAdapter;
   createRss?: () => SourceAdapter;
+  createEmailSender?: (env: Env) => EmailSender | null;
   jwtVerifier?: JwtVerifier;
   now?: () => Date;
 }
@@ -252,6 +267,12 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   const getTmdb = (env: Env) =>
     deps.createTmdb ? deps.createTmdb(env) : new TmdbAdapter(env.TMDB_READ_TOKEN);
   const getRss = () => (deps.createRss ? deps.createRss() : new RssSourceAdapter());
+  const getEmailSender = (env: Env): EmailSender | null => {
+    if (deps.createEmailSender) return deps.createEmailSender(env);
+    if (!env.EMAIL) return null;
+    const fromEmail = env.EMAIL_FROM?.trim() || DEFAULT_EMAIL_FROM;
+    return createCloudflareEmailSender(env.EMAIL, fromEmail);
+  };
   const getNow = () => (deps.now ? deps.now() : new Date());
   const jwtVerifier = deps.jwtVerifier ?? defaultJwtVerifier;
 
@@ -364,8 +385,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     return c.redirect(redirectTarget, 302);
   });
 
-  // POST /api/auth/signup
-  app.post('/api/auth/signup', async (c) => {
+  // POST /api/auth/otp/request (send a 6-digit passwordless sign-in / sign-up code via Cloudflare Email Sending)
+  app.post('/api/auth/otp/request', async (c) => {
     c.header('Cache-Control', 'no-store');
     let body: Record<string, unknown>;
     try {
@@ -375,17 +396,11 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const rawEmail = typeof body.email === 'string' ? body.email : '';
-    const password = typeof body.password === 'string' ? body.password : '';
     const rawDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : '';
 
     const email = normalizeEmail(rawEmail);
     if (!isValidEmail(email)) {
       return c.json(apiError('Please enter a valid email address', 'VALIDATION_ERROR'), 400);
-    }
-
-    const pwCheck = validatePassword(password);
-    if (!pwCheck.ok) {
-      return c.json(apiError(pwCheck.error, 'VALIDATION_ERROR'), 400);
     }
 
     if (rawDisplayName.length > MAX_DISPLAY_NAME_LENGTH) {
@@ -395,32 +410,165 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       );
     }
 
-    const repo = getRepo(c);
-    const existing = await repo.getUserByEmail(email);
-    if (existing) {
+    const emailSender = getEmailSender(c.env);
+    if (!emailSender) {
       return c.json(
-        apiError('An account with this email already exists', 'CONFLICT'),
-        409,
+        apiError('Email delivery is not configured on this server', 'INTERNAL_ERROR'),
+        503,
       );
     }
 
+    const repo = getRepo(c);
     const now = getNow();
     const nowIso = now.toISOString();
-    const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
-    const ownerEmail = normalizeEmail(c.env.OWNER_EMAIL ?? DEFAULT_OWNER_EMAIL);
-    const displayName = rawDisplayName || deriveDefaultDisplayName(email);
 
-    const passwordHash = await hashPassword(password);
-    const userRecord = await repo.createUser({
+    const latest = await repo.getLatestEmailOtp(email);
+    if (latest) {
+      const elapsedSeconds = Math.floor((now.getTime() - Date.parse(latest.created_at)) / 1000);
+      if (elapsedSeconds >= 0 && elapsedSeconds < OTP_RESEND_COOLDOWN_SECONDS) {
+        const waitSeconds = OTP_RESEND_COOLDOWN_SECONDS - elapsedSeconds;
+        return c.json(
+          apiError(
+            `Please wait ${waitSeconds} second${waitSeconds === 1 ? '' : 's'} before requesting another code.`,
+            'VALIDATION_ERROR',
+          ),
+          429,
+        );
+      }
+    }
+
+    const oneHourAgoIso = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+    const recentCount = await repo.countRecentEmailOtps(email, oneHourAgoIso);
+    if (recentCount >= OTP_MAX_REQUESTS_PER_HOUR) {
+      return c.json(
+        apiError('Too many verification codes requested. Please try again later.', 'VALIDATION_ERROR'),
+        429,
+      );
+    }
+
+    const code = generateOtpCode();
+    const codeHash = await hashOtpCode(email, code);
+    const expiresAt = new Date(now.getTime() + OTP_TTL_SECONDS * 1000).toISOString();
+
+    const otpRecord = await repo.createEmailOtp({
       email,
-      displayName,
-      passwordHash,
-      role: email === ownerEmail ? 'admin' : 'member',
+      codeHash,
+      displayName: rawDisplayName || null,
+      expiresAt,
       nowIso,
     });
 
-    await repo.seedDefaultSourcesForUser(userRecord.id, nowIso);
+    try {
+      await emailSender({
+        to: email,
+        code,
+        expiresInMinutes: Math.round(OTP_TTL_SECONDS / 60),
+      });
+    } catch (err) {
+      await repo.deleteEmailOtpById(otpRecord.id);
+      const errCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : undefined;
+      console.error(
+        JSON.stringify({
+          event: 'otp_email_send_failed',
+          code: errCode ?? null,
+          message: err instanceof Error ? err.message : 'Unknown email send error',
+        }),
+      );
+      return c.json(
+        apiError('Could not send verification email. Please try again.', 'UPSTREAM_ERROR'),
+        502,
+      );
+    }
 
+    return c.json({
+      ok: true,
+      email,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+    });
+  });
+
+  // POST /api/auth/otp/verify (verify 6-digit code, create account if new, issue session cookie)
+  app.post('/api/auth/otp/verify', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const rawEmail = typeof body.email === 'string' ? body.email : '';
+    const rawCode = typeof body.code === 'string' ? body.code : '';
+    const rawDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : '';
+
+    const email = normalizeEmail(rawEmail);
+    const code = normalizeOtpCode(rawCode);
+
+    if (!isValidEmail(email)) {
+      return c.json(apiError('Please enter a valid email address', 'VALIDATION_ERROR'), 400);
+    }
+    if (!isValidOtpCodeFormat(code)) {
+      return c.json(apiError('Please enter the 6-digit code from your email', 'VALIDATION_ERROR'), 400);
+    }
+    if (rawDisplayName.length > MAX_DISPLAY_NAME_LENGTH) {
+      return c.json(
+        apiError(`Display name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer`, 'VALIDATION_ERROR'),
+        400,
+      );
+    }
+
+    const repo = getRepo(c);
+    const now = getNow();
+    const nowIso = now.toISOString();
+
+    const latest = await repo.getLatestEmailOtp(email);
+    if (!latest || latest.expires_at <= nowIso) {
+      return c.json(
+        apiError('This code has expired or is invalid. Please request a new code.', 'UNAUTHORIZED'),
+        401,
+      );
+    }
+
+    if (latest.attempts >= OTP_MAX_ATTEMPTS) {
+      return c.json(
+        apiError('Too many incorrect attempts. Please request a new code.', 'UNAUTHORIZED'),
+        401,
+      );
+    }
+
+    const valid = await verifyOtpCode(email, code, latest.code_hash);
+    if (!valid) {
+      await repo.incrementEmailOtpAttempts(latest.id);
+      const remaining = Math.max(0, OTP_MAX_ATTEMPTS - (latest.attempts + 1));
+      const message =
+        remaining === 0
+          ? 'Too many incorrect attempts. Please request a new code.'
+          : 'Invalid verification code. Please try again.';
+      return c.json(apiError(message, 'UNAUTHORIZED'), 401);
+    }
+
+    // Consume all pending OTP codes for this email so the code cannot be replayed
+    await repo.deleteEmailOtpsForEmail(email);
+
+    let userRecord = await repo.getUserByEmail(email);
+    let isNewUser = false;
+    if (!userRecord) {
+      isNewUser = true;
+      const ownerEmail = normalizeEmail(c.env.OWNER_EMAIL ?? DEFAULT_OWNER_EMAIL);
+      const displayName = rawDisplayName || latest.display_name || deriveDefaultDisplayName(email);
+      userRecord = await repo.createUser({
+        email,
+        displayName,
+        passwordHash: null,
+        role: email === ownerEmail ? 'admin' : 'member',
+        nowIso,
+      });
+      await repo.seedDefaultSourcesForUser(userRecord.id, nowIso);
+    }
+
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
     const rawToken = generateSessionToken();
     const tokenHash = await hashSessionToken(rawToken);
     await repo.createSession({
@@ -431,7 +579,19 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     });
 
     c.header('Set-Cookie', buildSessionCookie(rawToken, c.req.url));
-    return c.json({ user: toAuthUser(userRecord) }, 201);
+    return c.json({ user: toAuthUser(userRecord), isNewUser });
+  });
+
+  // POST /api/auth/signup (retired in favor of verified email code sign-in/sign-up)
+  app.post('/api/auth/signup', (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(
+      apiError(
+        'Password signup has been replaced by email verification codes. Use /api/auth/otp/request to sign in or create an account.',
+        'VALIDATION_ERROR',
+      ),
+      410,
+    );
   });
 
   // POST /api/auth/login
