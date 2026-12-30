@@ -864,6 +864,8 @@ body {
 
 select,
 input[type='text'],
+input[type='email'],
+input[type='password'],
 input[type='url'],
 input[type='number'],
 input[type='search'],
@@ -1367,6 +1369,7 @@ html.is-dragging-watchlist * {
 
 .settings-grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 
@@ -1375,6 +1378,7 @@ html.is-dragging-watchlist * {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px;
+  min-width: 0;
 }
 
 .panel h2 {
@@ -1385,8 +1389,15 @@ html.is-dragging-watchlist * {
 .form-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.form-row > input,
+.form-row > select {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chip-list {
@@ -1430,6 +1441,19 @@ html.is-dragging-watchlist * {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
+  min-width: 0;
+}
+
+.source-row > * {
+  min-width: 0;
+}
+
+.source-row .card-meta {
+  overflow-wrap: anywhere;
+}
+
+.source-row .header-actions {
+  flex-wrap: wrap;
 }
 
 .preferred-service-main {
@@ -2471,6 +2495,11 @@ dialog.reorder-dialog {
   margin-bottom: 12px;
 }
 
+.account-panel-header > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .account-panel-header h2 {
   margin-bottom: 4px;
 }
@@ -2479,6 +2508,10 @@ dialog.reorder-dialog {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+
+.account-form-section .form-row > input {
+  flex: 1 1 180px;
 }
 
 .account-subheading {

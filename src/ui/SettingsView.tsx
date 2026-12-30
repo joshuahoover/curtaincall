@@ -659,7 +659,7 @@ export function SettingsView({
           />
           <input
             type="url"
-            style={{ flex: 1, minWidth: 220 }}
+            style={{ flex: '1 1 220px' }}
             placeholder={
               sourceType === 'web_page'
                 ? 'https://example.com/best-shows'
