@@ -46,6 +46,7 @@ export type ApiErrorCode =
   | 'UPSTREAM_ERROR'
   | 'INTERNAL_ERROR';
 
+export type WatchlistViewMode = 'watchlist' | 'watched';
 export type GroupByOption = 'none' | 'service' | 'end_date';
 export type SortOption = 'custom' | 'score' | 'end_date' | 'service';
 
@@ -54,7 +55,6 @@ export interface WatchlistViewPreferences {
   sort: SortOption;
   providerFilter: string;
   includeAddons: boolean;
-  includeInactive: boolean;
 }
 
 export const DEFAULT_WATCHLIST_VIEW_PREFERENCES: WatchlistViewPreferences = {
@@ -62,7 +62,6 @@ export const DEFAULT_WATCHLIST_VIEW_PREFERENCES: WatchlistViewPreferences = {
   sort: 'custom',
   providerFilter: '',
   includeAddons: false,
-  includeInactive: false,
 };
 
 export type EndDateBucket =
@@ -310,7 +309,8 @@ export interface SharedWatchlistItemView {
 }
 
 export interface SharedWatchlistResponse {
-  items: SharedWatchlistItemView[];
+  watchlist: SharedWatchlistItemView[];
+  watched: SharedWatchlistItemView[];
   updatedAt: string;
 }
 

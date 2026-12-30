@@ -95,6 +95,29 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
       formatMetricsDiagnostic('GET /api/watchlist', wlMetrics),
     ).toEqual([]);
 
+    // 1b. GET /api/watchlist?view=watched (completed only, custom sort)
+    guard.resetMetrics();
+    const watchedRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?view=watched&groupBy=none&sort=custom', {
+        headers: AUTH_HEADERS,
+      }),
+      testEnv,
+    );
+    expect(watchedRes.status).toBe(200);
+    const watchedMetrics = guard.getMetrics();
+    const watchedAudit = await auditExecutedQueryPlans(env.DB, watchedMetrics.queries);
+    expect(watchedAudit.checkedCount).toBeGreaterThanOrEqual(8);
+    expect(watchedAudit.violations, formatMetricsDiagnostic('GET /api/watchlist?view=watched', watchedMetrics)).toEqual([]);
+    expect(
+      checkBudgetFailures('GET /api/watchlist?view=watched (30 watched / 300 total titles)', watchedMetrics, {
+        maxRoundTrips: 10,
+        maxStatements: 10,
+        maxRowsRead: 1200,
+        maxRowsWritten: 0,
+      }),
+      formatMetricsDiagnostic('GET /api/watchlist?view=watched', watchedMetrics),
+    ).toEqual([]);
+
     // 2. GET /api/inbox?status=pending
     guard.resetMetrics();
     const inboxRes = await app.fetch(
@@ -117,7 +140,7 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
       formatMetricsDiagnostic('GET /api/inbox', inboxMetrics),
     ).toEqual([]);
 
-    // 3. GET /api/shared/watchlist/:token (intentionally reads all watchlist_items, never scans titles/seasons/availability)
+    // 3. GET /api/shared/watchlist/:token (indexed lookup of queued/watching/completed; never scans dropped/dismissed or titles/seasons/availability)
     const shareCreate = await app.fetch(
       new Request('https://app.example.com/api/watchlist/share', {
         method: 'POST',
@@ -135,9 +158,7 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     );
     expect(sharedRes.status).toBe(200);
     const sharedMetrics = guard.getMetrics();
-    const sharedAudit = await auditExecutedQueryPlans(env.DB, sharedMetrics.queries, {
-      allowFullScanTables: ['watchlist_items'],
-    });
+    const sharedAudit = await auditExecutedQueryPlans(env.DB, sharedMetrics.queries);
     expect(
       sharedAudit.violations,
       formatMetricsDiagnostic('GET /api/shared/watchlist/:token', sharedMetrics),

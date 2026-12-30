@@ -225,6 +225,35 @@ describe('Repository (Miniflare D1)', () => {
     });
     expect(reactivated.status).toBe('reactivated');
     expect(reactivated.item.state).toBe('queued');
+
+    // Dropped -> Queued reactivation
+    await repo.updateWatchlistItem(added.item.id, {
+      state: 'dropped',
+      nowIso: '2026-12-26T03:00:00Z',
+    });
+    const reactivatedFromDropped = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: 'back again',
+      nowIso: '2026-12-26T04:00:00Z',
+    });
+    expect(reactivatedFromDropped.status).toBe('reactivated');
+    expect(reactivatedFromDropped.item.state).toBe('queued');
+    expect(reactivatedFromDropped.item.notes).toBe('back again');
+
+    // Completed -> Conflict (visible in Watched view, not silently overwritten)
+    await repo.updateWatchlistItem(added.item.id, {
+      state: 'completed',
+      nowIso: '2026-12-26T05:00:00Z',
+    });
+    const completedConflict = await repo.addOrReactivateWatchlistItem({
+      titleId: title.id,
+      seasonId: null,
+      notes: null,
+      nowIso: '2026-12-26T06:00:00Z',
+    });
+    expect(completedConflict.status).toBe('conflict');
+    expect(completedConflict.item.state).toBe('completed');
   });
 
   it('persists provider logo_path and returns it on watchlist rows', async () => {
@@ -271,7 +300,7 @@ describe('Repository (Miniflare D1)', () => {
       nowIso: '2026-12-26T01:00:00Z',
     });
 
-    const rows = await repo.listWatchlistJoined(false);
+    const rows = await repo.listWatchlistJoined('active');
     const row = rows.find((r) => r.title.id === title.id);
     expect(row?.providerOverrideLogoPath).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
     expect(row?.availability[0]?.provider_logo_path).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
@@ -469,6 +498,26 @@ describe('Repository (Miniflare D1)', () => {
        WHERE w.user_rating >= 4`,
     );
     expect(highRated).toContain('idx_watchlist_items_high_rating');
+
+    const watchedSeasons = await explain(
+      `SELECT s.*
+       FROM watchlist_items w
+       CROSS JOIN seasons s ON s.title_id = w.title_id
+       WHERE w.state = 'completed'
+       ORDER BY s.title_id ASC, s.season_number DESC`,
+    );
+    expect(watchedSeasons).toContain('idx_watchlist_items_state_added');
+    expect(watchedSeasons).not.toContain('SCAN w');
+
+    const visibleAvail = await explain(
+      `SELECT a.*
+       FROM watchlist_items w
+       CROSS JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
+       WHERE w.state IN ('queued', 'watching', 'completed')`,
+    );
+    expect(visibleAvail).toContain('idx_watchlist_items_state_added');
+    expect(visibleAvail).toContain('idx_availability_title_season_region');
+    expect(visibleAvail).not.toContain('SCAN w');
 
     const dismissed = await explain(
       `SELECT t.genres_json

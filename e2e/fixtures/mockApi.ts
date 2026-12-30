@@ -329,6 +329,14 @@ function createInitialState(): MockApiState {
       overviewShort: 'Paul Atreides unites with the Fremen on Arrakis.',
       voteAverage: 8.2,
     },
+    {
+      tmdbId: 136315,
+      mediaType: 'series',
+      name: 'The Bear',
+      releaseYear: 2022,
+      overviewShort: 'A young fine-dining chef returns home to run his family sandwich shop.',
+      voteAverage: 8.3,
+    },
   ];
 
   const previews: Record<string, TitlePreview> = {
@@ -377,6 +385,34 @@ function createInitialState(): MockApiState {
           name: 'Max',
           monetizationType: 'subscription_base',
           availabilityScope: 'movie',
+        },
+      ],
+    },
+    'series:136315': {
+      tmdbId: 136315,
+      mediaType: 'series',
+      name: 'The Bear',
+      releaseYear: 2022,
+      releaseDate: '2022-06-23',
+      overviewShort: 'A young fine-dining chef returns home to run his family sandwich shop.',
+      genres: ['Drama', 'Comedy'],
+      voteAverage: 8.3,
+      voteCount: 1450,
+      season: {
+        seasonNumber: 4,
+        episodeCount: 10,
+        premiereDate: '2026-06-25',
+        finaleDate: '2026-06-25',
+        dateConfidence: 'all_at_once_drop',
+        partSummary: null,
+        status: 'upcoming',
+      },
+      providers: [
+        {
+          tmdbProviderId: 15,
+          name: 'Hulu',
+          monetizationType: 'subscription_base',
+          availabilityScope: 'season',
         },
       ],
     },
@@ -465,16 +501,95 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
       return;
     }
 
+    // --- Watchlist Share ---
+    const SHARE_TOKEN = 'mock_share_token_1234567890abcdefghijklmnop';
+    if (pathname === '/api/watchlist/share' && method === 'POST') {
+      await fulfillJson(route, {
+        token: SHARE_TOKEN,
+        sharePath: `/share/${SHARE_TOKEN}`,
+        createdAt: '2026-06-15T12:00:00Z',
+      });
+      return;
+    }
+
+    const sharedMatch = pathname.match(/^\/api\/shared\/watchlist\/([^/]+)$/);
+    if (sharedMatch && method === 'GET') {
+      const token = decodeURIComponent(sharedMatch[1]!);
+      if (token !== SHARE_TOKEN) {
+        await fulfillJson(route, { error: 'Shared watchlist not found', code: 'NOT_FOUND' }, 404);
+        return;
+      }
+
+      const customOrder = new Map<string, number>();
+      state.customOrderIds.forEach((id, idx) => customOrder.set(id, idx));
+
+      const toShared = (items: WatchlistItemView[]) => {
+        const ranked =
+          groupWatchlistItems(items, {
+            groupBy: 'none',
+            sort: 'custom',
+            includeAddons: true,
+            includeRentBuy: false,
+            todayNy: FIXED_TODAY_NY,
+            customOrder,
+          })[0]?.items ?? [];
+
+        return ranked.map((item, idx) => {
+          const providerName =
+            item.providerOverrideName ??
+            item.availability.find((a) => a.syncStatus !== 'removed')?.providerName ??
+            null;
+          const providerLogoPath =
+            item.providerOverrideLogoPath ??
+            item.availability.find((a) => a.syncStatus !== 'removed')?.providerLogoPath ??
+            null;
+          return {
+            rank: item.globalRank ?? idx + 1,
+            tmdbId: item.tmdbId,
+            mediaType: item.mediaType,
+            name: item.name,
+            releaseYear: item.releaseYear,
+            posterPath: item.posterPath,
+            genres: item.genres,
+            state: item.state,
+            userRating: item.userRating,
+            notes: item.notes,
+            seasonNumber: item.seasonNumber,
+            seasonStatus: item.seasonStatus,
+            finaleDate: item.finaleDate,
+            dateConfidence: item.dateConfidence,
+            providerName,
+            providerLogoPath,
+          };
+        });
+      };
+
+      const watchlist = toShared(
+        state.watchlistItems.filter((item) => item.state === 'queued' || item.state === 'watching'),
+      );
+      const watched = toShared(state.watchlistItems.filter((item) => item.state === 'completed'));
+
+      await fulfillJson(route, {
+        watchlist,
+        watched,
+        updatedAt: '2026-06-15T12:00:00Z',
+      });
+      return;
+    }
+
     // --- Watchlist Collection ---
     if (pathname === '/api/watchlist' && method === 'GET') {
+      const view = url.searchParams.get('view') ?? 'watchlist';
       const groupBy = (url.searchParams.get('groupBy') ?? 'none') as GroupByOption;
       const sort = (url.searchParams.get('sort') ?? 'custom') as SortOption;
       const includeAddons = url.searchParams.get('includeAddons') === 'true';
-      const includeInactive = url.searchParams.get('includeInactive') === 'true';
 
-      const filtered = includeInactive
-        ? state.watchlistItems
-        : state.watchlistItems.filter((item) => item.state === 'queued' || item.state === 'watching');
+      const filtered =
+        view === 'watched'
+          ? state.watchlistItems.filter((item) => item.state === 'completed')
+          : state.watchlistItems.filter(
+              (item) => item.state === 'queued' || item.state === 'watching',
+            );
 
       const customOrder = new Map<string, number>();
       state.customOrderIds.forEach((id, idx) => customOrder.set(id, idx));
@@ -498,6 +613,26 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
         media_type: MediaType;
         notes?: string;
       };
+      const existing = state.watchlistItems.find(
+        (item) => item.tmdbId === body.tmdb_id && item.mediaType === body.media_type,
+      );
+      if (existing) {
+        if (existing.state === 'dropped' || existing.state === 'dismissed') {
+          existing.state = 'queued';
+          if (body.notes) {
+            existing.notes = body.notes;
+          }
+          await fulfillJson(route, { item: { id: existing.id } }, 200);
+          return;
+        }
+        const message =
+          existing.state === 'completed'
+            ? 'Title is already in your watched list'
+            : 'Title is already on your watchlist';
+        await fulfillJson(route, { error: message, code: 'CONFLICT' }, 409);
+        return;
+      }
+
       const preview = state.previews[`${body.media_type}:${body.tmdb_id}`];
       const newId = `wl-${++idCounter}`;
       const availability = (preview?.providers ?? []).map((p) => {

@@ -9,6 +9,7 @@ import {
   type WatchlistGroup,
   type WatchlistItemView,
   type WatchlistState,
+  type WatchlistViewMode,
   type WatchlistViewPreferences,
 } from '../domain/types';
 import {
@@ -32,8 +33,13 @@ import { TmdbTitleLink } from './TmdbTitleLink';
 import { WatchlistReorderModal } from './WatchlistReorderModal';
 
 interface WatchlistViewProps {
+  mode: WatchlistViewMode;
   refreshSignal: number;
   onOpenQuickAdd: () => void;
+  onGoToWatchlist?: () => void;
+  cachedProviders?: ProviderDto[];
+  cachedProvidersSignal?: number | null;
+  onProvidersLoaded?: (providers: ProviderDto[], signal: number) => void;
   searchOpen: boolean;
   searchQuery: string;
   searchFocusTick: number;
@@ -359,14 +365,20 @@ function animateFlip(
 }
 
 export function WatchlistView({
+  mode,
   refreshSignal,
   onOpenQuickAdd,
+  onGoToWatchlist,
+  cachedProviders,
+  cachedProvidersSignal,
+  onProvidersLoaded,
   searchOpen,
   searchQuery,
   searchFocusTick,
   onSearchQueryChange,
   onCloseSearch,
 }: WatchlistViewProps) {
+  const isWatched = mode === 'watched';
   const [groupBy, setGroupBy] = useState<GroupByOption>(
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.groupBy,
   );
@@ -379,14 +391,11 @@ export function WatchlistView({
   const [includeAddons, setIncludeAddons] = useState(
     DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeAddons,
   );
-  const [includeInactive, setIncludeInactive] = useState(
-    DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeInactive,
-  );
-  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [prefsLoaded, setPrefsLoaded] = useState(isWatched);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
-  const [providers, setProviders] = useState<ProviderDto[]>([]);
+  const [providers, setProviders] = useState<ProviderDto[]>(() => cachedProviders ?? []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -406,7 +415,9 @@ export function WatchlistView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasLoadedRef = useRef(false);
-  const providersLoadedForSignalRef = useRef<number | null>(null);
+  const providersLoadedForSignalRef = useRef<number | null>(
+    cachedProviders && cachedProviders.length > 0 ? (cachedProvidersSignal ?? null) : null,
+  );
   const requestSeqRef = useRef(0);
   const skipNextLoadRef = useRef(false);
   const groupsRef = useRef<WatchlistGroup[]>(groups);
@@ -427,16 +438,20 @@ export function WatchlistView({
   }, [groups]);
 
   useEffect(() => {
-    prefsRef.current = { groupBy, sort, providerFilter, includeAddons, includeInactive };
-  }, [groupBy, sort, providerFilter, includeAddons, includeInactive]);
+    prefsRef.current = { groupBy, sort, providerFilter, includeAddons };
+  }, [groupBy, sort, providerFilter, includeAddons]);
 
-  const persistViewPrefs = useCallback((patch: Partial<WatchlistViewPreferences>) => {
-    const next: WatchlistViewPreferences = { ...prefsRef.current, ...patch };
-    prefsRef.current = next;
-    void api.saveWatchlistPreferences(next).catch(() => {
-      // Keep UI responsive; transient preference save failures should not block viewing
-    });
-  }, []);
+  const persistViewPrefs = useCallback(
+    (patch: Partial<WatchlistViewPreferences>) => {
+      const next: WatchlistViewPreferences = { ...prefsRef.current, ...patch };
+      prefsRef.current = next;
+      if (isWatched) return;
+      void api.saveWatchlistPreferences(next).catch(() => {
+        // Keep UI responsive; transient preference save failures should not block viewing
+      });
+    },
+    [isWatched],
+  );
 
   const updateGroupBy = useCallback(
     (next: GroupByOption) => {
@@ -470,15 +485,11 @@ export function WatchlistView({
     [persistViewPrefs],
   );
 
-  const updateIncludeInactive = useCallback(
-    (next: boolean) => {
-      setIncludeInactive(next);
-      persistViewPrefs({ includeInactive: next });
-    },
-    [persistViewPrefs],
-  );
-
   useEffect(() => {
+    if (isWatched) {
+      setPrefsLoaded(true);
+      return;
+    }
     let cancelled = false;
     api
       .getWatchlistPreferences()
@@ -490,7 +501,6 @@ export function WatchlistView({
         setSort(p.sort);
         setProviderFilter(p.providerFilter);
         setIncludeAddons(p.includeAddons);
-        setIncludeInactive(p.includeInactive);
       })
       .catch(() => {
         // Fall back to default view preferences if loading preferences fails
@@ -504,7 +514,7 @@ export function WatchlistView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isWatched]);
 
   const announce = useCallback((message: string) => {
     setLiveStatus('');
@@ -542,18 +552,18 @@ export function WatchlistView({
       }
       setError(null);
       try {
-        if (options?.skipProviders && hasLoadedRef.current) {
+        if (options?.skipProviders) {
           const wlRes = await api.getWatchlist({
+            view: mode,
             groupBy,
             sort,
             includeAddons,
-            includeInactive,
           });
           if (requestId !== requestSeqRef.current) return;
           setGroups(wlRes.groups);
         } else {
           const [wlRes, provRes] = await Promise.all([
-            api.getWatchlist({ groupBy, sort, includeAddons, includeInactive }),
+            api.getWatchlist({ view: mode, groupBy, sort, includeAddons }),
             api.getProviders(),
           ]);
           if (requestId !== requestSeqRef.current) return;
@@ -561,19 +571,26 @@ export function WatchlistView({
           setProviders(provRes.providers);
           if (options?.providersSignal !== undefined) {
             providersLoadedForSignalRef.current = options.providersSignal;
+            onProvidersLoaded?.(provRes.providers, options.providersSignal);
           }
         }
         hasLoadedRef.current = true;
       } catch (err) {
         if (requestId !== requestSeqRef.current) return;
-        setError(err instanceof Error ? err.message : 'Failed to load watchlist');
+        setError(
+          err instanceof Error
+            ? err.message
+            : isWatched
+              ? 'Failed to load watched titles'
+              : 'Failed to load watchlist',
+        );
       } finally {
         if (requestId === requestSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [groupBy, sort, includeAddons, includeInactive],
+    [mode, isWatched, groupBy, sort, includeAddons, onProvidersLoaded],
   );
 
   useEffect(() => {
@@ -582,8 +599,7 @@ export function WatchlistView({
       skipNextLoadRef.current = false;
       return;
     }
-    const skipProviders =
-      hasLoadedRef.current && providersLoadedForSignalRef.current === refreshSignal;
+    const skipProviders = providersLoadedForSignalRef.current === refreshSignal;
     void loadData({ skipProviders, providersSignal: refreshSignal });
   }, [loadData, prefsLoaded, refreshSignal]);
 
@@ -1146,6 +1162,17 @@ export function WatchlistView({
     setError(null);
     try {
       await api.updateWatchlistItem(item.id, patch);
+      if (patch.state !== undefined && patch.state !== item.state) {
+        if (!isWatched && patch.state === 'completed') {
+          announce(`Moved ${item.name} to Watched.`);
+        } else if (isWatched && (patch.state === 'queued' || patch.state === 'watching')) {
+          announce(`Moved ${item.name} back to Watchlist.`);
+        } else if (patch.state === 'dropped' || patch.state === 'dismissed') {
+          announce(
+            `Removed ${item.name} from ${isWatched ? 'Watched' : 'Watchlist'}. Re-add it anytime to bring it back.`,
+          );
+        }
+      }
       await loadData({ skipProviders: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Update failed');
@@ -1236,9 +1263,8 @@ export function WatchlistView({
     if (genreFilter) count += 1;
     if (mediaTypeFilter) count += 1;
     if (includeAddons !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeAddons) count += 1;
-    if (includeInactive !== DEFAULT_WATCHLIST_VIEW_PREFERENCES.includeInactive) count += 1;
     return count;
-  }, [groupBy, sort, providerFilter, genreFilter, mediaTypeFilter, includeAddons, includeInactive]);
+  }, [groupBy, sort, providerFilter, genreFilter, mediaTypeFilter, includeAddons]);
 
   const clearClientFilters = useCallback(() => {
     if (providerFilter) updateProviderFilter('');
@@ -1253,7 +1279,6 @@ export function WatchlistView({
     setSort(nextPrefs.sort);
     setProviderFilter(nextPrefs.providerFilter);
     setIncludeAddons(nextPrefs.includeAddons);
-    setIncludeInactive(nextPrefs.includeInactive);
     setGenreFilter('');
     setMediaTypeFilter('');
     if (searchQuery) onSearchQueryChange('');
@@ -1378,15 +1403,15 @@ export function WatchlistView({
   };
 
   const summaryText = useMemo(() => {
-    if (loading) return 'Watchlist';
+    if (loading) return isWatched ? 'Watched' : 'Watchlist';
     if (hasClientFilters) {
       return `Showing ${visibleUniqueCount} of ${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'}`;
     }
-    if (includeInactive) {
-      return `${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'} · all states`;
+    if (isWatched) {
+      return `You have watched ${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'}`;
     }
     return `You want to see ${totalGlobalCount} ${totalGlobalCount === 1 ? 'title' : 'titles'}`;
-  }, [loading, hasClientFilters, visibleUniqueCount, totalGlobalCount, includeInactive]);
+  }, [loading, isWatched, hasClientFilters, visibleUniqueCount, totalGlobalCount]);
 
   const ungroupedReorderTarget =
     groupBy === 'none' && visibleGroups.length === 1 && visibleGroups[0]!.items.length > 1
@@ -1407,13 +1432,20 @@ export function WatchlistView({
   };
 
   const showActiveChips = activeControlCount > 0 || searchQuery.trim().length > 0;
+  const searchLabel = isWatched
+    ? 'Filter watched titles by title or note'
+    : 'Filter watchlist by title or note';
+  const searchPlaceholder = isWatched
+    ? 'Filter watched titles by title or note…'
+    : 'Filter watchlist by title or note…';
+  const closeSearchLabel = isWatched ? 'Close watched search' : 'Close watchlist search';
 
   return (
-    <section aria-label="Watchlist">
+    <section aria-label={isWatched ? 'Watched' : 'Watchlist'}>
       {(searchOpen || searchQuery.length > 0) && (
         <div className="watchlist-search-bar">
           <label htmlFor="wl-search" className="visually-hidden">
-            Filter watchlist by title or note
+            {searchLabel}
           </label>
           <svg
             className="watchlist-search-icon"
@@ -1435,7 +1467,7 @@ export function WatchlistView({
             id="wl-search"
             type="search"
             className="watchlist-search-input"
-            placeholder="Filter watchlist by title or note…"
+            placeholder={searchPlaceholder}
             value={searchQuery}
             onChange={(e) => onSearchQueryChange(e.target.value)}
             onKeyDown={(e) => {
@@ -1448,7 +1480,7 @@ export function WatchlistView({
           <button
             type="button"
             className="btn-icon-subtle watchlist-search-close"
-            aria-label="Close watchlist search"
+            aria-label={closeSearchLabel}
             onClick={onCloseSearch}
           >
             <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
@@ -1503,7 +1535,7 @@ export function WatchlistView({
             className="subheader-icon-btn"
             disabled={shareBusy}
             aria-label={shareCopied ? 'Link Copied!' : shareBusy ? 'Preparing share link' : 'Share watchlist'}
-            title={shareCopied ? 'Link Copied!' : 'Share read-only watchlist'}
+            title={shareCopied ? 'Link Copied!' : 'Share read-only watchlist & watched list'}
             onClick={() => void handleShareWatchlist()}
           >
             {shareCopied ? (
@@ -1581,35 +1613,6 @@ export function WatchlistView({
             role="region"
             aria-label="Filter and sort options"
           >
-            <div className="filter-menu-row">
-              <label htmlFor="wl-visibility" className="filter-menu-label filter-menu-icon-label">
-                <svg
-                  viewBox="0 0 24 24"
-                  width="17"
-                  height="17"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
-                  <circle cx="12" cy="12" r="2.5" />
-                </svg>
-                <span>Visibility</span>
-              </label>
-              <select
-                id="wl-visibility"
-                className="filter-menu-select"
-                value={includeInactive ? 'all' : 'active'}
-                onChange={(e) => updateIncludeInactive(e.target.value === 'all')}
-              >
-                <option value="active">Active only</option>
-                <option value="all">Include completed / dropped</option>
-              </select>
-            </div>
-
             <div className="filter-menu-row">
               <label htmlFor="wl-sort" className="filter-menu-label">
                 Sort by
@@ -1797,18 +1800,6 @@ export function WatchlistView({
               </button>
             </span>
           )}
-          {includeInactive && (
-            <span className="filter-pill">
-              Incl. completed / dropped
-              <button
-                type="button"
-                aria-label="Show active titles only"
-                onClick={() => updateIncludeInactive(false)}
-              >
-                ×
-              </button>
-            </span>
-          )}
           {searchQuery.trim() && (
             <span className="filter-pill">
               Search: &ldquo;{searchQuery.trim()}&rdquo;
@@ -1895,23 +1886,41 @@ export function WatchlistView({
       )}
 
       {loading ? (
-        <p className="card-meta">Loading watchlist…</p>
+        <p className="card-meta">
+          {isWatched ? 'Loading watched titles…' : 'Loading watchlist…'}
+        </p>
       ) : error && groups.length === 0 ? (
         <div className="empty-state">
-          <h3>Could not load watchlist</h3>
-          <p>There was a problem fetching your watchlist. Please try again.</p>
+          <h3>{isWatched ? 'Could not load watched titles' : 'Could not load watchlist'}</h3>
+          <p>
+            {isWatched
+              ? 'There was a problem fetching your watched titles. Please try again.'
+              : 'There was a problem fetching your watchlist. Please try again.'}
+          </p>
           <button type="button" className="btn btn-primary" onClick={() => void loadData()}>
             Retry
           </button>
         </div>
       ) : groups.length === 0 ? (
-        <div className="empty-state">
-          <h3>Your watchlist is empty</h3>
-          <p>Quick-add a series or movie, or configure RSS sources in Settings to populate your Inbox.</p>
-          <button type="button" className="btn btn-primary" onClick={onOpenQuickAdd}>
-            + Quick Add Title
-          </button>
-        </div>
+        isWatched ? (
+          <div className="empty-state">
+            <h3>No watched titles yet</h3>
+            <p>Mark a title as Completed on your Watchlist to move it here.</p>
+            {onGoToWatchlist && (
+              <button type="button" className="btn btn-primary" onClick={onGoToWatchlist}>
+                View Watchlist
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <h3>Your watchlist is empty</h3>
+            <p>Quick-add a series or movie, or configure RSS sources in Settings to populate your Inbox.</p>
+            <button type="button" className="btn btn-primary" onClick={onOpenQuickAdd}>
+              + Quick Add Title
+            </button>
+          </div>
+        )
       ) : visibleGroups.length === 0 ? (
         <div className="empty-state">
           <h3>
@@ -1919,7 +1928,11 @@ export function WatchlistView({
               ? `No titles match ${selectedProviderLabel}`
               : 'No titles match your current filters'}
           </h3>
-          <p>Try adjusting your filters or clear them to view your full watchlist.</p>
+          <p>
+            {isWatched
+              ? 'Try adjusting your filters or clear them to view all watched titles.'
+              : 'Try adjusting your filters or clear them to view your full watchlist.'}
+          </p>
           <button
             type="button"
             className="btn btn-primary"

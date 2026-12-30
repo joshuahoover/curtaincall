@@ -185,9 +185,100 @@ test.describe('Watchlist flows', () => {
       (r) => r.method === 'GET' && r.path === '/api/watchlist',
     ).length;
     expect(watchlistCallsAfterFilter).toBe(watchlistCallsBeforeFilter);
+
+    // Switching to Watched and back to Watchlist must NOT re-fetch /api/providers
+    const menuBtn = page.getByRole('button', { name: 'Navigation menu' });
+    if (await menuBtn.isVisible()) {
+      await menuBtn.click();
+    }
+    await page.getByRole('button', { name: 'Watched', exact: true }).click();
+    await expect(page.getByText(/You have watched 0 titles/i)).toBeVisible();
+
+    if (await menuBtn.isVisible()) {
+      await menuBtn.click();
+    }
+    await page.getByRole('button', { name: 'Watchlist', exact: true }).click();
+    await expect(page.locator('article[data-item-id]')).toHaveCount(3);
+
     expect(
       apiRequests.filter((r) => r.method === 'GET' && r.path === '/api/providers').length,
     ).toBe(1);
+  });
+
+  test('moves completed items to Watched, hides dropped/dismissed until re-added, and shows both views on shared page', async ({
+    page,
+    captureSnapshot,
+  }) => {
+    const navigateTo = async (tabName: 'Watchlist' | 'Watched') => {
+      const menuBtn = page.getByRole('button', { name: 'Navigation menu' });
+      if (await menuBtn.isVisible()) {
+        await menuBtn.click();
+      }
+      await page.getByRole('button', { name: tabName, exact: true }).click();
+    };
+
+    await page.goto('/');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(3);
+
+    // Visibility control is removed so Watchlist never displays watched/dropped/dismissed titles
+    const filterMenu = await ensureFilterMenuOpen(page);
+    await expect(filterMenu.getByLabel('Visibility')).toHaveCount(0);
+    await ensureFilterMenuClosed(page);
+
+    // Mark Severance as Completed -> disappears from Watchlist and appears in Watched
+    await page.getByLabel('State for Severance').selectOption('completed');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(2);
+    await expect(page.getByRole('link', { name: 'Severance' })).toHaveCount(0);
+
+    // Mark The Bear as Dropped -> disappears from Watchlist and does not appear in Watched
+    await page.getByLabel('State for The Bear').selectOption('dropped');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
+
+    // Navigate to Watched main menu view -> only Severance is shown
+    await navigateTo('Watched');
+    await expect(page.getByText(/You have watched 1 title/i)).toBeVisible();
+    await expect(page.locator('article[data-item-id]')).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'Severance' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
+    await captureSnapshot('watched-view');
+
+    // Open shared link -> displays both Watchlist and Watched views, excluding Dropped The Bear
+    await page.getByRole('button', { name: 'Share watchlist' }).click();
+    const shareUrl = await page.getByLabel('Read-only watchlist share URL').inputValue();
+    expect(shareUrl).toContain('/share/');
+
+    await page.goto(shareUrl);
+    const watchlistTab = page.getByRole('tab', { name: /Watchlist/i });
+    const watchedTab = page.getByRole('tab', { name: /Watched/i });
+    await expect(watchlistTab).toHaveAttribute('aria-selected', 'true');
+    await expect(watchedTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('link', { name: 'The Pitt' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Severance' })).toBeHidden();
+    await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
+    await captureSnapshot('shared-watchlist-tab');
+
+    // Switch to Watched tab on shared page
+    await watchedTab.click();
+    await expect(watchedTab).toHaveAttribute('aria-selected', 'true');
+    await expect(watchlistTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('link', { name: 'Severance' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'The Pitt' })).toBeHidden();
+    await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
+    await captureSnapshot('shared-watched-tab');
+
+    // Return to app and re-add Dropped "The Bear" via Quick Add -> restored to Watchlist
+    await page.goto('/');
+    await expect(page.locator('article[data-item-id]')).toHaveCount(1);
+    await page.getByRole('button', { name: '+ Quick Add' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Quick Add Title' });
+    await dialog.getByRole('combobox', { name: 'Search TV series or movies' }).fill('Bear');
+    await dialog.getByRole('option', { name: /The Bear/i }).click();
+    await dialog.getByRole('button', { name: 'Add to Watchlist' }).click();
+    await expect(dialog).toBeHidden();
+
+    await expect(page.locator('article[data-item-id]')).toHaveCount(2);
+    await expect(page.getByRole('link', { name: 'The Bear' })).toBeVisible();
   });
 });
 

@@ -4,7 +4,7 @@ import {
   DEFAULT_HTTP_D1_THRESHOLDS,
   DEFAULT_JOB_D1_THRESHOLDS,
 } from '../db/instrumented-db';
-import { parseGenresJson, Repository } from '../db/repository';
+import { parseGenresJson, Repository, type WatchlistJoinedRow } from '../db/repository';
 import { deriveSeasonConfidence, getTodayNewYork } from '../domain/dates';
 import { groupWatchlistItems, selectPreferredProviderId } from '../domain/grouping';
 import {
@@ -25,6 +25,7 @@ import {
   TMDB_GENRES,
   WatchlistItemView,
   WatchlistState,
+  WatchlistViewMode,
 } from '../domain/types';
 import { Env } from '../worker-env';
 import { computeDeterministicScore } from '../scoring/engine';
@@ -51,6 +52,8 @@ const VALID_WATCHLIST_STATES = new Set<WatchlistState>([
   'dropped',
   'dismissed',
 ]);
+
+const VALID_WATCHLIST_VIEWS = new Set<WatchlistViewMode>(['watchlist', 'watched']);
 
 const VALID_SOURCE_TYPES = new Set<SourceType>([
   'podcast',
@@ -118,6 +121,91 @@ function resolveSharedProvider(
   };
 }
 
+function mapWatchlistJoinedRows(
+  rows: WatchlistJoinedRow[],
+  scoringCtx: Awaited<ReturnType<Repository['getScoringContext']>>,
+): WatchlistItemView[] {
+  return rows.map((row) => {
+    const genres = parseGenresJson(row.title.genres_json);
+    const score = computeDeterministicScore({
+      genres,
+      voteAverage: row.title.vote_average,
+      voteCount: row.title.vote_count,
+      positiveGenres: scoringCtx.positiveGenres,
+      explicitAvoidGenres: scoringCtx.explicitAvoidGenres,
+      dismissedGenreCounts: scoringCtx.dismissedGenreCounts,
+      citingSource: scoringCtx.sourceTrustByTitleId.get(row.title.id) ?? null,
+    });
+
+    return {
+      id: row.watchlist.id,
+      titleId: row.title.id,
+      tmdbId: row.title.tmdb_id,
+      mediaType: row.title.media_type,
+      name: row.title.name,
+      releaseYear: row.title.release_year,
+      releaseDate: row.title.release_date,
+      overviewShort: row.title.overview_short,
+      posterPath: row.title.poster_path,
+      genres,
+      voteAverage: row.title.vote_average,
+      voteCount: row.title.vote_count,
+      state: row.watchlist.state,
+      userRating: row.watchlist.user_rating,
+      providerOverrideId: row.watchlist.provider_override_id,
+      providerOverrideName: row.providerOverrideName,
+      providerOverrideLogoPath: row.providerOverrideLogoPath,
+      notes: row.watchlist.notes,
+      seasonId: row.season?.id ?? null,
+      seasonNumber: row.season?.season_number ?? null,
+      episodeCount: row.season?.episode_count ?? null,
+      premiereDate: row.season?.premiere_date ?? null,
+      finaleDate: row.season?.finale_date ?? null,
+      dateConfidence: row.season?.date_confidence ?? null,
+      partSummary: row.season?.part_summary ?? null,
+      seasonStatus: row.season?.status ?? null,
+      lastCheckedAt: row.season?.last_checked_at ?? row.title.last_checked_at,
+      lastChangedAt: row.season?.last_changed_at ?? row.title.last_changed_at,
+      availability: row.availability.map((a) => ({
+        providerId: a.provider_id,
+        providerName: a.provider_name,
+        providerLogoPath: a.provider_logo_path ?? null,
+        monetizationType: a.monetization_type,
+        availabilityScope: a.availability_scope,
+        syncStatus: a.sync_status,
+        lastVerifiedAt: a.last_verified_at,
+      })),
+      score,
+      addedAt: row.watchlist.added_at,
+      updatedAt: row.watchlist.updated_at,
+    };
+  });
+}
+
+function toSharedWatchlistItems(items: WatchlistItemView[]): SharedWatchlistItemView[] {
+  return items.map((item, idx) => {
+    const { providerName, providerLogoPath } = resolveSharedProvider(item);
+    return {
+      rank: item.globalRank ?? idx + 1,
+      tmdbId: item.tmdbId,
+      mediaType: item.mediaType,
+      name: item.name,
+      releaseYear: item.releaseYear,
+      posterPath: item.posterPath,
+      genres: item.genres,
+      state: item.state,
+      userRating: item.userRating,
+      notes: item.notes,
+      seasonNumber: item.seasonNumber,
+      seasonStatus: item.seasonStatus,
+      finaleDate: item.finaleDate,
+      dateConfidence: item.dateConfidence,
+      providerName,
+      providerLogoPath,
+    };
+  });
+}
+
 type AppEnv = {
   Bindings: Env;
   Variables: {
@@ -181,107 +269,51 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const [rows, scoringCtx, customOrder] = await Promise.all([
-      repo.listWatchlistJoined(true),
+      repo.listWatchlistJoined('visible'),
       repo.getScoringContext(),
       repo.getWatchlistOrder(),
     ]);
 
-    const itemViews: WatchlistItemView[] = rows.map((row) => {
-      const genres = parseGenresJson(row.title.genres_json);
-      const score = computeDeterministicScore({
-        genres,
-        voteAverage: row.title.vote_average,
-        voteCount: row.title.vote_count,
-        positiveGenres: scoringCtx.positiveGenres,
-        explicitAvoidGenres: scoringCtx.explicitAvoidGenres,
-        dismissedGenreCounts: scoringCtx.dismissedGenreCounts,
-        citingSource: scoringCtx.sourceTrustByTitleId.get(row.title.id) ?? null,
-      });
+    const itemViews = mapWatchlistJoinedRows(rows, scoringCtx);
+    const todayNy = getTodayNewYork(getNow());
 
-      return {
-        id: row.watchlist.id,
-        titleId: row.title.id,
-        tmdbId: row.title.tmdb_id,
-        mediaType: row.title.media_type,
-        name: row.title.name,
-        releaseYear: row.title.release_year,
-        releaseDate: row.title.release_date,
-        overviewShort: row.title.overview_short,
-        posterPath: row.title.poster_path,
-        genres,
-        voteAverage: row.title.vote_average,
-        voteCount: row.title.vote_count,
-        state: row.watchlist.state,
-        userRating: row.watchlist.user_rating,
-        providerOverrideId: row.watchlist.provider_override_id,
-        providerOverrideName: row.providerOverrideName,
-        providerOverrideLogoPath: row.providerOverrideLogoPath,
-        notes: row.watchlist.notes,
-        seasonId: row.season?.id ?? null,
-        seasonNumber: row.season?.season_number ?? null,
-        episodeCount: row.season?.episode_count ?? null,
-        premiereDate: row.season?.premiere_date ?? null,
-        finaleDate: row.season?.finale_date ?? null,
-        dateConfidence: row.season?.date_confidence ?? null,
-        partSummary: row.season?.part_summary ?? null,
-        seasonStatus: row.season?.status ?? null,
-        lastCheckedAt: row.season?.last_checked_at ?? row.title.last_checked_at,
-        lastChangedAt: row.season?.last_changed_at ?? row.title.last_changed_at,
-        availability: row.availability.map((a) => ({
-          providerId: a.provider_id,
-          providerName: a.provider_name,
-          providerLogoPath: a.provider_logo_path ?? null,
-          monetizationType: a.monetization_type,
-          availabilityScope: a.availability_scope,
-          syncStatus: a.sync_status,
-          lastVerifiedAt: a.last_verified_at,
-        })),
-        score,
-        addedAt: row.watchlist.added_at,
-        updatedAt: row.watchlist.updated_at,
-      };
-    });
+    const activeViews = itemViews.filter(
+      (item) => item.state === 'queued' || item.state === 'watching',
+    );
+    const watchedViews = itemViews.filter((item) => item.state === 'completed');
 
-    const groups = groupWatchlistItems(itemViews, {
-      groupBy: 'none',
-      sort: 'custom',
-      includeAddons: true,
-      includeRentBuy: false,
-      todayNy: getTodayNewYork(getNow()),
-      customOrder,
-    });
+    const rankedWatchlist =
+      groupWatchlistItems(activeViews, {
+        groupBy: 'none',
+        sort: 'custom',
+        includeAddons: true,
+        includeRentBuy: false,
+        todayNy,
+        customOrder,
+      })[0]?.items ?? [];
 
-    const ranked = groups[0]?.items ?? [];
+    const rankedWatched =
+      groupWatchlistItems(watchedViews, {
+        groupBy: 'none',
+        sort: 'custom',
+        includeAddons: true,
+        includeRentBuy: false,
+        todayNy,
+        customOrder,
+      })[0]?.items ?? [];
+
     let updatedAt = share.createdAt;
-    for (const item of ranked) {
+    for (const item of [...rankedWatchlist, ...rankedWatched]) {
       if (item.updatedAt > updatedAt) {
         updatedAt = item.updatedAt;
       }
     }
 
-    const items: SharedWatchlistItemView[] = ranked.map((item, idx) => {
-      const { providerName, providerLogoPath } = resolveSharedProvider(item);
-      return {
-        rank: item.globalRank ?? idx + 1,
-        tmdbId: item.tmdbId,
-        mediaType: item.mediaType,
-        name: item.name,
-        releaseYear: item.releaseYear,
-        posterPath: item.posterPath,
-        genres: item.genres,
-        state: item.state,
-        userRating: item.userRating,
-        notes: item.notes,
-        seasonNumber: item.seasonNumber,
-        seasonStatus: item.seasonStatus,
-        finaleDate: item.finaleDate,
-        dateConfidence: item.dateConfidence,
-        providerName,
-        providerLogoPath,
-      };
-    });
-
-    const payload: SharedWatchlistResponse = { items, updatedAt };
+    const payload: SharedWatchlistResponse = {
+      watchlist: toSharedWatchlistItems(rankedWatchlist),
+      watched: toSharedWatchlistItems(rankedWatched),
+      updatedAt,
+    };
     return c.json(payload);
   });
 
@@ -350,8 +382,12 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
 
   // GET /api/watchlist (pure DB read, zero external calls)
   app.get('/api/watchlist', async (c) => {
+    const viewRaw = c.req.query('view') ?? 'watchlist';
     const groupByRaw = c.req.query('groupBy') ?? 'none';
     const sortRaw = c.req.query('sort') ?? 'custom';
+    if (!VALID_WATCHLIST_VIEWS.has(viewRaw as WatchlistViewMode)) {
+      return c.json(apiError('Invalid view parameter', 'VALIDATION_ERROR'), 400);
+    }
     if (groupByRaw !== 'none' && groupByRaw !== 'service' && groupByRaw !== 'end_date') {
       return c.json(apiError('Invalid groupBy parameter', 'VALIDATION_ERROR'), 400);
     }
@@ -364,74 +400,20 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       return c.json(apiError('Invalid sort parameter', 'VALIDATION_ERROR'), 400);
     }
 
+    const view: WatchlistViewMode = viewRaw as WatchlistViewMode;
     const groupBy: GroupByOption = groupByRaw;
     const sort: SortOption = sortRaw;
     const includeAddons = parseBoolParam(c.req.query('includeAddons'), false);
     const includeRentBuy = parseBoolParam(c.req.query('includeRentBuy'), false);
-    const includeInactive = parseBoolParam(c.req.query('includeInactive'), false);
 
     const repo = getRepo(c);
     const [rows, scoringCtx, customOrder] = await Promise.all([
-      repo.listWatchlistJoined(includeInactive),
+      repo.listWatchlistJoined(view === 'watched' ? 'watched' : 'active'),
       repo.getScoringContext(),
       sort === 'custom' ? repo.getWatchlistOrder() : Promise.resolve(undefined),
     ]);
 
-    const itemViews: WatchlistItemView[] = rows.map((row) => {
-      const genres = parseGenresJson(row.title.genres_json);
-      const score = computeDeterministicScore({
-        genres,
-        voteAverage: row.title.vote_average,
-        voteCount: row.title.vote_count,
-        positiveGenres: scoringCtx.positiveGenres,
-        explicitAvoidGenres: scoringCtx.explicitAvoidGenres,
-        dismissedGenreCounts: scoringCtx.dismissedGenreCounts,
-        citingSource: scoringCtx.sourceTrustByTitleId.get(row.title.id) ?? null,
-      });
-
-      return {
-        id: row.watchlist.id,
-        titleId: row.title.id,
-        tmdbId: row.title.tmdb_id,
-        mediaType: row.title.media_type,
-        name: row.title.name,
-        releaseYear: row.title.release_year,
-        releaseDate: row.title.release_date,
-        overviewShort: row.title.overview_short,
-        posterPath: row.title.poster_path,
-        genres,
-        voteAverage: row.title.vote_average,
-        voteCount: row.title.vote_count,
-        state: row.watchlist.state,
-        userRating: row.watchlist.user_rating,
-        providerOverrideId: row.watchlist.provider_override_id,
-        providerOverrideName: row.providerOverrideName,
-        providerOverrideLogoPath: row.providerOverrideLogoPath,
-        notes: row.watchlist.notes,
-        seasonId: row.season?.id ?? null,
-        seasonNumber: row.season?.season_number ?? null,
-        episodeCount: row.season?.episode_count ?? null,
-        premiereDate: row.season?.premiere_date ?? null,
-        finaleDate: row.season?.finale_date ?? null,
-        dateConfidence: row.season?.date_confidence ?? null,
-        partSummary: row.season?.part_summary ?? null,
-        seasonStatus: row.season?.status ?? null,
-        lastCheckedAt: row.season?.last_checked_at ?? row.title.last_checked_at,
-        lastChangedAt: row.season?.last_changed_at ?? row.title.last_changed_at,
-        availability: row.availability.map((a) => ({
-          providerId: a.provider_id,
-          providerName: a.provider_name,
-          providerLogoPath: a.provider_logo_path ?? null,
-          monetizationType: a.monetization_type,
-          availabilityScope: a.availability_scope,
-          syncStatus: a.sync_status,
-          lastVerifiedAt: a.last_verified_at,
-        })),
-        score,
-        addedAt: row.watchlist.added_at,
-        updatedAt: row.watchlist.updated_at,
-      };
-    });
+    const itemViews = mapWatchlistJoinedRows(rows, scoringCtx);
 
     const groups = groupWatchlistItems(itemViews, {
       groupBy,
@@ -614,7 +596,11 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     });
 
     if (result.status === 'conflict') {
-      return c.json(apiError('Title is already on your watchlist', 'CONFLICT'), 409);
+      const message =
+        result.item.state === 'completed'
+          ? 'Title is already in your watched list'
+          : 'Title is already on your watchlist';
+      return c.json(apiError(message, 'CONFLICT'), 409);
     }
 
     return c.json({ item: result.item }, result.status === 'created' ? 201 : 200);
@@ -716,19 +702,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       includeAddons = body.includeAddons;
     }
 
-    let includeInactive = current.includeInactive;
-    if (body.includeInactive !== undefined) {
-      if (typeof body.includeInactive !== 'boolean') {
-        return c.json(
-          apiError('includeInactive must be a boolean', 'VALIDATION_ERROR'),
-          400,
-        );
-      }
-      includeInactive = body.includeInactive;
-    }
-
     const preferences = await repo.saveWatchlistViewPreferences(
-      { groupBy, sort, providerFilter, includeAddons, includeInactive },
+      { groupBy, sort, providerFilter, includeAddons },
       getNow().toISOString(),
     );
 

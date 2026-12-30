@@ -70,6 +70,8 @@ export interface UpsertSourceMentionInput {
   publishedAt: string | null;
 }
 
+export type WatchlistQueryScope = 'active' | 'watched' | 'visible';
+
 export interface WatchlistJoinedRow {
   watchlist: WatchlistItemRecord;
   title: TitleRecord;
@@ -739,7 +741,7 @@ export class Repository {
     const providerOverrideId = input.providerOverrideId ?? null;
     const existing = await this.getWatchlistItemByTitleId(input.titleId);
     if (existing) {
-      if (existing.state === 'dismissed') {
+      if (existing.state === 'dismissed' || existing.state === 'dropped') {
         await this.db
           .prepare(
             `UPDATE watchlist_items
@@ -959,8 +961,13 @@ export class Repository {
     return out;
   }
 
-  async listWatchlistJoined(includeInactive: boolean): Promise<WatchlistJoinedRow[]> {
-    const activeFilter = includeInactive ? '' : `WHERE w.state IN ('queued', 'watching')`;
+  async listWatchlistJoined(scope: WatchlistQueryScope = 'active'): Promise<WatchlistJoinedRow[]> {
+    const activeFilter =
+      scope === 'watched'
+        ? `WHERE w.state = 'completed'`
+        : scope === 'visible'
+          ? `WHERE w.state IN ('queued', 'watching', 'completed')`
+          : `WHERE w.state IN ('queued', 'watching')`;
 
     interface WatchlistWithTitleRow {
       w_id: string;
@@ -1480,7 +1487,7 @@ export class Repository {
   async getWatchlistViewPreferences(): Promise<WatchlistViewPreferences> {
     const row = await this.db
       .prepare(
-        `SELECT group_by, sort_by, provider_filter, include_addons, include_inactive
+        `SELECT group_by, sort_by, provider_filter, include_addons
          FROM watchlist_view_preferences
          WHERE id = 1`,
       )
@@ -1489,7 +1496,6 @@ export class Repository {
         sort_by: SortOption;
         provider_filter: string;
         include_addons: number;
-        include_inactive: number;
       }>();
 
     if (!row) {
@@ -1501,7 +1507,6 @@ export class Repository {
       sort: row.sort_by,
       providerFilter: row.provider_filter,
       includeAddons: row.include_addons === 1,
-      includeInactive: row.include_inactive === 1,
     };
   }
 
@@ -1513,13 +1518,13 @@ export class Repository {
       .prepare(
         `INSERT INTO watchlist_view_preferences (
            id, group_by, sort_by, provider_filter, include_addons, include_inactive, updated_at
-         ) VALUES (1, ?, ?, ?, ?, ?, ?)
+         ) VALUES (1, ?, ?, ?, ?, 0, ?)
          ON CONFLICT(id) DO UPDATE SET
            group_by = excluded.group_by,
            sort_by = excluded.sort_by,
            provider_filter = excluded.provider_filter,
            include_addons = excluded.include_addons,
-           include_inactive = excluded.include_inactive,
+           include_inactive = 0,
            updated_at = excluded.updated_at`,
       )
       .bind(
@@ -1527,7 +1532,6 @@ export class Repository {
         prefs.sort,
         prefs.providerFilter,
         prefs.includeAddons ? 1 : 0,
-        prefs.includeInactive ? 1 : 0,
         nowIso,
       )
       .run();

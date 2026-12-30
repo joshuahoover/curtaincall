@@ -1,12 +1,12 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
-import { api } from './api';
+import { api, type ProviderDto } from './api';
 import { WatchlistView } from './WatchlistView';
 import { InboxView } from './InboxView';
 import { SettingsView } from './SettingsView';
 import { QuickAddModal } from './QuickAddModal';
 import { SharedWatchlistView } from './SharedWatchlistView';
 
-type Tab = 'watchlist' | 'inbox' | 'settings';
+type Tab = 'watchlist' | 'watched' | 'inbox' | 'settings';
 
 function getSharedTokenFromPath(): string | null {
   if (typeof window === 'undefined') return null;
@@ -42,12 +42,19 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocusTick, setSearchFocusTick] = useState(0);
   const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [cachedProviders, setCachedProviders] = useState<ProviderDto[]>([]);
+  const [cachedProvidersSignal, setCachedProvidersSignal] = useState<number | null>(null);
 
   const navMenuId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
   const headerInnerRef = useRef<HTMLDivElement | null>(null);
   const navMenuRef = useRef<HTMLUListElement | null>(null);
   const lastMeasuredWidthRef = useRef<number>(0);
+
+  const handleProvidersLoaded = useCallback((providers: ProviderDto[], signal: number) => {
+    setCachedProviders(providers);
+    setCachedProvidersSignal(signal);
+  }, []);
 
   const syncHeaderLayout = useCallback((forceMeasure = false) => {
     const header = headerRef.current;
@@ -155,13 +162,20 @@ export function App() {
   };
 
   const selectTab = (next: Tab) => {
+    if (next !== tab) {
+      setSearchOpen(false);
+      setSearchQuery('');
+    }
     setTab(next);
     closeNavPopover();
   };
 
+  const isListTab = tab === 'watchlist' || tab === 'watched';
+  const searchButtonLabel = tab === 'watched' ? 'Search watched' : 'Search watchlist';
+
   const handleToggleSearch = () => {
     closeNavPopover();
-    if (tab !== 'watchlist') {
+    if (!isListTab) {
       setTab('watchlist');
       setSearchOpen(true);
       setSearchFocusTick((n) => n + 1);
@@ -259,6 +273,16 @@ export function App() {
                   <button
                     type="button"
                     className="nav-tab"
+                    aria-current={tab === 'watched' ? 'page' : undefined}
+                    onClick={() => selectTab('watched')}
+                  >
+                    Watched
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    className="nav-tab"
                     aria-current={tab === 'inbox' ? 'page' : undefined}
                     onClick={() => selectTab('inbox')}
                   >
@@ -324,10 +348,10 @@ export function App() {
               </button>
               <button
                 type="button"
-                className={`top-icon-btn${tab === 'watchlist' && (searchOpen || searchQuery) ? ' is-active' : ''}`}
-                aria-label="Search watchlist"
-                aria-pressed={tab === 'watchlist' && searchOpen}
-                title="Search watchlist"
+                className={`top-icon-btn${isListTab && (searchOpen || searchQuery) ? ' is-active' : ''}`}
+                aria-label={searchButtonLabel}
+                aria-pressed={isListTab && searchOpen}
+                title={searchButtonLabel}
                 onClick={handleToggleSearch}
               >
                 <svg
@@ -373,10 +397,16 @@ export function App() {
             </div>
           )}
 
-          {tab === 'watchlist' && (
+          {(tab === 'watchlist' || tab === 'watched') && (
             <WatchlistView
+              key={tab}
+              mode={tab}
               refreshSignal={refreshSignal}
               onOpenQuickAdd={() => setQuickAddOpen(true)}
+              onGoToWatchlist={() => selectTab('watchlist')}
+              cachedProviders={cachedProviders}
+              cachedProvidersSignal={cachedProvidersSignal}
+              onProvidersLoaded={handleProvidersLoaded}
               searchOpen={searchOpen}
               searchQuery={searchQuery}
               searchFocusTick={searchFocusTick}

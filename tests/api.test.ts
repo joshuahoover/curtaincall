@@ -711,7 +711,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
         sort: string;
         providerFilter: string;
         includeAddons: boolean;
-        includeInactive: boolean;
       };
     };
     expect(initialPrefJson.preferences).toEqual({
@@ -719,7 +718,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       sort: 'custom',
       providerFilter: '',
       includeAddons: false,
-      includeInactive: false,
     });
 
     // Save custom view preferences
@@ -732,7 +730,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
           sort: 'score',
           providerFilter: 'netflix',
           includeAddons: true,
-          includeInactive: true,
         }),
       }),
       testEnv,
@@ -744,7 +741,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       sort: 'score',
       providerFilter: 'netflix',
       includeAddons: true,
-      includeInactive: true,
     });
 
     // Partial update merges with existing persisted values
@@ -763,7 +759,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       sort: 'score',
       providerFilter: 'netflix',
       includeAddons: true,
-      includeInactive: true,
     });
 
     // Subsequent GET returns persisted view preferences
@@ -785,7 +780,6 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       { sort: 'invalid' },
       { providerFilter: 123 },
       { includeAddons: 'true' },
-      { includeInactive: 1 },
     ]) {
       const badRes = await app.fetch(
         new Request('https://app.example.com/api/watchlist/preferences', {
@@ -808,6 +802,155 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       testEnv,
     );
     expect(csrfRes.status).toBe(403);
+  });
+
+  it('separates watchlist and watched views, hides dropped/dismissed from all views, and re-adds dropped/dismissed items', async () => {
+    const testEnv = makeTestEnv();
+    const authHeaders = {
+      'Cf-Access-Jwt-Assertion': 'valid-jwt',
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+
+    // Reject invalid view param
+    const invalidViewRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?view=dropped', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(invalidViewRes.status).toBe(400);
+
+    // Add Severance (series) and Dune: Part Two (movie)
+    const addSeriesRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 95396, media_type: 'series' }),
+      }),
+      testEnv,
+    );
+    expect(addSeriesRes.status).toBe(201);
+    const { item: seriesItem } = (await addSeriesRes.json()) as { item: { id: string } };
+
+    const addMovieRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 693134, media_type: 'movie' }),
+      }),
+      testEnv,
+    );
+    expect(addMovieRes.status).toBe(201);
+    const { item: movieItem } = (await addMovieRes.json()) as { item: { id: string } };
+
+    // Mark Severance as completed -> moves to Watched, never appears in Watchlist
+    const completeRes = await app.fetch(
+      new Request(`https://app.example.com/api/watchlist/${seriesItem.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ state: 'completed' }),
+      }),
+      testEnv,
+    );
+    expect(completeRes.status).toBe(200);
+
+    const wlRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?view=watchlist&includeInactive=true', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(wlRes.status).toBe(200);
+    const wlJson = (await wlRes.json()) as {
+      groups: Array<{ items: Array<{ name: string; state: string }> }>;
+    };
+    expect(wlJson.groups.flatMap((g) => g.items.map((i) => i.name))).toEqual(['Dune: Part Two']);
+
+    const watchedRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist?view=watched', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+      }),
+      testEnv,
+    );
+    expect(watchedRes.status).toBe(200);
+    const watchedJson = (await watchedRes.json()) as {
+      groups: Array<{ items: Array<{ name: string; state: string }> }>;
+    };
+    expect(watchedJson.groups.flatMap((g) => g.items.map((i) => [i.name, i.state]))).toEqual([
+      ['Severance', 'completed'],
+    ]);
+
+    // Re-adding completed title returns 409 with watched message
+    const dupWatchedRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 95396, media_type: 'series' }),
+      }),
+      testEnv,
+    );
+    expect(dupWatchedRes.status).toBe(409);
+
+    // Mark Dune: Part Two as dropped -> hidden from BOTH Watchlist and Watched
+    await app.fetch(
+      new Request(`https://app.example.com/api/watchlist/${movieItem.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ state: 'dropped' }),
+      }),
+      testEnv,
+    );
+
+    const wlAfterDrop = (await (
+      await app.fetch(
+        new Request('https://app.example.com/api/watchlist?view=watchlist', {
+          headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+        }),
+        testEnv,
+      )
+    ).json()) as { groups: unknown[] };
+    expect(wlAfterDrop.groups).toEqual([]);
+
+    const watchedAfterDrop = (await (
+      await app.fetch(
+        new Request('https://app.example.com/api/watchlist?view=watched', {
+          headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+        }),
+        testEnv,
+      )
+    ).json()) as { groups: Array<{ items: Array<{ name: string }> }> };
+    expect(watchedAfterDrop.groups.flatMap((g) => g.items.map((i) => i.name))).toEqual([
+      'Severance',
+    ]);
+
+    // Re-adding dropped Dune: Part Two brings it back to Watchlist as queued
+    const readdDroppedRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ tmdb_id: 693134, media_type: 'movie', notes: 'Giving it another go' }),
+      }),
+      testEnv,
+    );
+    expect(readdDroppedRes.status).toBe(200);
+    const readdedJson = (await readdDroppedRes.json()) as {
+      item: { state: string; notes: string | null };
+    };
+    expect(readdedJson.item.state).toBe('queued');
+    expect(readdedJson.item.notes).toBe('Giving it another go');
+
+    const wlAfterReadd = (await (
+      await app.fetch(
+        new Request('https://app.example.com/api/watchlist?view=watchlist', {
+          headers: { 'Cf-Access-Jwt-Assertion': 'valid-jwt' },
+        }),
+        testEnv,
+      )
+    ).json()) as { groups: Array<{ items: Array<{ name: string; state: string }> }> };
+    expect(wlAfterReadd.groups.flatMap((g) => g.items.map((i) => [i.name, i.state]))).toEqual([
+      ['Dune: Part Two', 'queued'],
+    ]);
   });
 
   it('accepts half-star user ratings (0.5..5) and null, and rejects invalid ratings', async () => {
@@ -861,7 +1004,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     ).rejects.toThrow();
   });
 
-  it('creates an unguessable share link behind auth and serves a public read-only ranked list with all statuses, ratings, and notes', async () => {
+  it('creates an unguessable share link behind auth and serves separate watchlist and watched lists excluding dropped/dismissed items', async () => {
     const testEnv = makeTestEnv();
     const authHeaders = {
       'Cf-Access-Jwt-Assertion': 'valid-jwt',
@@ -875,7 +1018,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     );
     expect(unauthShare.status).toBe(401);
 
-    // Seed titles across multiple statuses with ratings and notes
+    // Seed titles across all 5 statuses with ratings and notes
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO titles (id, media_type, tmdb_id, name, release_year, genres_json, created_at)
@@ -883,7 +1026,9 @@ describe('API Routes & Auth (Miniflare D1)', () => {
            ('t-1', 'series', 101, 'Queued Show', 2024, '["Drama"]', '2026-12-01T00:00:00Z'),
            ('t-2', 'movie', 102, 'Completed Film', 2023, '["Sci-Fi"]', '2026-12-02T00:00:00Z'),
            ('t-3', 'series', 103, 'Dropped Series', 2022, '["Comedy"]', '2026-12-03T00:00:00Z'),
-           ('t-4', 'movie', 104, 'Watching Film', 2025, '["Thriller"]', '2026-12-04T00:00:00Z')`,
+           ('t-4', 'movie', 104, 'Watching Film', 2025, '["Thriller"]', '2026-12-04T00:00:00Z'),
+           ('t-5', 'series', 105, 'Dismissed Series', 2021, '["Mystery"]', '2026-12-05T00:00:00Z'),
+           ('t-6', 'series', 106, 'Completed Series', 2025, '["Drama"]', '2026-12-06T00:00:00Z')`,
       ),
       env.DB.prepare(
         `INSERT INTO watchlist_items (id, title_id, state, user_rating, notes, added_at, updated_at)
@@ -891,15 +1036,18 @@ describe('API Routes & Auth (Miniflare D1)', () => {
            ('w-1', 't-1', 'queued', NULL, 'Recommended by friend', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z'),
            ('w-2', 't-2', 'completed', 4.5, 'Amazing ending', '2026-12-02T00:00:00Z', '2026-12-12T00:00:00Z'),
            ('w-3', 't-3', 'dropped', 1.5, NULL, '2026-12-03T00:00:00Z', '2026-12-11T00:00:00Z'),
-           ('w-4', 't-4', 'watching', 4.0, 'Halfway through', '2026-12-04T00:00:00Z', '2026-12-15T00:00:00Z')`,
+           ('w-4', 't-4', 'watching', 4.0, 'Halfway through', '2026-12-04T00:00:00Z', '2026-12-15T00:00:00Z'),
+           ('w-5', 't-5', 'dismissed', NULL, 'Not interested', '2026-12-05T00:00:00Z', '2026-12-16T00:00:00Z'),
+           ('w-6', 't-6', 'completed', 5.0, 'All-time favorite', '2026-12-06T00:00:00Z', '2026-12-14T00:00:00Z')`,
       ),
       env.DB.prepare(
         `INSERT INTO watchlist_order (watchlist_item_id, position, updated_at)
          VALUES
-           ('w-2', 0, '2026-12-15T00:00:00Z'),
-           ('w-4', 1, '2026-12-15T00:00:00Z'),
-           ('w-1', 2, '2026-12-15T00:00:00Z'),
-           ('w-3', 3, '2026-12-15T00:00:00Z')`,
+           ('w-6', 0, '2026-12-15T00:00:00Z'),
+           ('w-2', 1, '2026-12-15T00:00:00Z'),
+           ('w-4', 2, '2026-12-15T00:00:00Z'),
+           ('w-1', 3, '2026-12-15T00:00:00Z'),
+           ('w-3', 4, '2026-12-15T00:00:00Z')`,
       ),
     ]);
 
@@ -954,23 +1102,31 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(publicRes.headers.get('Cache-Control')).toBe('no-store');
     expect(publicRes.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
 
+    type SharedItem = {
+      rank: number;
+      name: string;
+      state: string;
+      userRating: number | null;
+      notes: string | null;
+    };
     const shared = (await publicRes.json()) as {
-      items: Array<{
-        rank: number;
-        name: string;
-        state: string;
-        userRating: number | null;
-        notes: string | null;
-      }>;
+      watchlist: SharedItem[];
+      watched: SharedItem[];
       updatedAt: string;
     };
 
     expect(shared.updatedAt).toBe('2026-12-26T12:00:00.000Z');
-    expect(shared.items.map((item) => [item.rank, item.name, item.state, item.userRating, item.notes])).toEqual([
-      [1, 'Completed Film', 'completed', 4.5, 'Amazing ending'],
-      [2, 'Watching Film', 'watching', 4.0, 'Halfway through'],
-      [3, 'Queued Show', 'queued', null, 'Recommended by friend'],
-      [4, 'Dropped Series', 'dropped', 1.5, null],
+    expect(
+      shared.watchlist.map((item) => [item.rank, item.name, item.state, item.userRating, item.notes]),
+    ).toEqual([
+      [1, 'Watching Film', 'watching', 4.0, 'Halfway through'],
+      [2, 'Queued Show', 'queued', null, 'Recommended by friend'],
+    ]);
+    expect(
+      shared.watched.map((item) => [item.rank, item.name, item.state, item.userRating, item.notes]),
+    ).toEqual([
+      [1, 'Completed Series', 'completed', 5.0, 'All-time favorite'],
+      [2, 'Completed Film', 'completed', 4.5, 'Amazing ending'],
     ]);
   });
 });

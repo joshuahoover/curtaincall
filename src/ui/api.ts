@@ -12,6 +12,7 @@ import type {
   WatchlistGroup,
   WatchlistShareInfo,
   WatchlistState,
+  WatchlistViewMode,
   WatchlistViewPreferences,
 } from '../domain/types';
 
@@ -80,16 +81,16 @@ export const api = {
   },
 
   getWatchlist(params: {
+    view?: WatchlistViewMode;
     groupBy: GroupByOption;
     sort: SortOption;
     includeAddons: boolean;
-    includeInactive: boolean;
   }): Promise<{ groups: WatchlistGroup[] }> {
     const q = new URLSearchParams({
+      view: params.view ?? 'watchlist',
       groupBy: params.groupBy,
       sort: params.sort,
       includeAddons: String(params.includeAddons),
-      includeInactive: String(params.includeInactive),
     });
     return requestJson(`/api/watchlist?${q.toString()}`);
   },
