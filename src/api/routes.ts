@@ -46,6 +46,7 @@ import {
   DEFAULT_OWNER_EMAIL,
   defaultJwtVerifier,
   JwtVerifier,
+  parseCookieValue,
   parseSessionCookie,
   resolveRequestUser,
   SESSION_TTL_SECONDS,
@@ -287,7 +288,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
 
   // --- Public Auth Endpoints ---
 
-  // GET /api/auth/me (returns { user: AuthUser | null } without 401 console noise)
+  // GET /api/auth/me (returns { user: AuthUser | null, accessLoginEnabled } without 401 console noise)
   app.get('/api/auth/me', async (c) => {
     c.header('Cache-Control', 'no-store');
     const repo = getRepo(c);
@@ -295,7 +296,72 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       verifier: jwtVerifier,
       nowIso: getNow().toISOString(),
     });
-    return c.json({ user: resolved?.user ?? null });
+    const accessLoginEnabled = Boolean(
+      c.env.CF_ACCESS_TEAM_DOMAIN?.trim() && c.env.CF_ACCESS_AUD?.trim(),
+    );
+    return c.json({ user: resolved?.user ?? null, accessLoginEnabled });
+  });
+
+  // GET /api/auth/access-login (Cloudflare Access One-time PIN owner sign-in / password bootstrap)
+  app.get('/api/auth/access-login', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const teamDomain = c.env.CF_ACCESS_TEAM_DOMAIN?.trim();
+    const aud = c.env.CF_ACCESS_AUD?.trim();
+    if (!teamDomain || !aud) {
+      return c.json(apiError('Cloudflare Access login is not configured', 'UNAUTHORIZED'), 401);
+    }
+
+    const jwt =
+      c.req.header('Cf-Access-Jwt-Assertion')?.trim() ||
+      parseCookieValue(c.req.header('Cookie'), 'CF_Authorization');
+    if (!jwt) {
+      return c.json(apiError('Missing Cloudflare Access JWT assertion', 'UNAUTHORIZED'), 401);
+    }
+
+    const claims = await jwtVerifier(jwt, teamDomain, aud);
+    if (!claims) {
+      return c.json(apiError('Invalid or expired Cloudflare Access JWT', 'UNAUTHORIZED'), 401);
+    }
+
+    const repo = getRepo(c);
+    const ownerEmail = normalizeEmail(c.env.OWNER_EMAIL ?? DEFAULT_OWNER_EMAIL);
+    const now = getNow();
+    const nowIso = now.toISOString();
+
+    let userRecord = await repo.getUserByEmail(claims.email);
+    const isAllowedAdmin =
+      claims.email === ownerEmail || (userRecord !== null && userRecord.role === 'admin');
+    if (!isAllowedAdmin) {
+      return c.json(
+        apiError('Cloudflare Access login is restricted to site admins', 'FORBIDDEN'),
+        403,
+      );
+    }
+
+    if (!userRecord) {
+      userRecord = await repo.createUser({
+        email: claims.email,
+        displayName: deriveDefaultDisplayName(claims.email),
+        passwordHash: null,
+        role: 'admin',
+        nowIso,
+      });
+      await repo.seedDefaultSourcesForUser(userRecord.id, nowIso);
+    }
+
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
+    const rawToken = generateSessionToken();
+    const tokenHash = await hashSessionToken(rawToken);
+    await repo.createSession({
+      userId: userRecord.id,
+      tokenHash,
+      expiresAt,
+      nowIso,
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(rawToken, c.req.url));
+    const redirectTarget = userRecord.password_hash ? '/' : '/?tab=settings';
+    return c.redirect(redirectTarget, 302);
   });
 
   // POST /api/auth/signup

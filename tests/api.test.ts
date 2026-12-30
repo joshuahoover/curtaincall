@@ -1163,10 +1163,10 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       return pair;
     };
 
-    // Unauthenticated /api/auth/me returns 200 { user: null }
+    // Unauthenticated /api/auth/me returns 200 { user: null, accessLoginEnabled: false }
     const anonMe = await app.fetch(new Request('https://app.example.com/api/auth/me'), testEnv);
     expect(anonMe.status).toBe(200);
-    expect(await anonMe.json()).toEqual({ user: null });
+    expect(await anonMe.json()).toEqual({ user: null, accessLoginEnabled: false });
 
     // Sign up Alice (member)
     const aliceSignup = await app.fetch(
@@ -1413,5 +1413,108 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(((await freshMe.json()) as { user: { displayName: string } }).user.displayName).toBe(
       'Alice Wonder',
     );
+  });
+
+  it('lets the migrated owner sign in via GET /api/auth/access-login and set a password without CLI access', async () => {
+    const accessApp = createApp({
+      createTmdb: () => new TmdbAdapter('test-token', makeMockTmdbFetch()),
+      createRss: () =>
+        new RssSourceAdapter(async () => new Response(rssPodcastXml, { status: 200 })),
+      jwtVerifier: async (token) => {
+        if (token === 'owner-jwt') return { email: 'j@joshuahoover.com', sub: 'owner-sub' };
+        if (token === 'stranger-jwt') return { email: 'stranger@example.com', sub: 'stranger-sub' };
+        return null;
+      },
+      now: () => new Date('2026-12-26T12:00:00Z'),
+    });
+
+    const testEnv = makeTestEnv();
+
+    // /api/auth/me advertises accessLoginEnabled: true when CF Access vars are configured
+    const meRes = await accessApp.fetch(new Request('https://app.example.com/api/auth/me'), testEnv);
+    expect(meRes.status).toBe(200);
+    expect(await meRes.json()).toEqual({ user: null, accessLoginEnabled: true });
+
+    // Missing or invalid JWT returns 401
+    expect(
+      (await accessApp.fetch(new Request('https://app.example.com/api/auth/access-login'), testEnv))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await accessApp.fetch(
+          new Request('https://app.example.com/api/auth/access-login', {
+            headers: { 'Cf-Access-Jwt-Assertion': 'bad-jwt' },
+          }),
+          testEnv,
+        )
+      ).status,
+    ).toBe(401);
+
+    // Valid JWT for non-admin user returns 403
+    const strangerRes = await accessApp.fetch(
+      new Request('https://app.example.com/api/auth/access-login', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'stranger-jwt' },
+      }),
+      testEnv,
+    );
+    expect(strangerRes.status).toBe(403);
+
+    // Valid JWT for owner without a password yet issues session cookie and redirects to /?tab=settings
+    const firstAccessLogin = await accessApp.fetch(
+      new Request('https://app.example.com/api/auth/access-login', {
+        headers: { 'Cf-Access-Jwt-Assertion': 'owner-jwt' },
+      }),
+      testEnv,
+    );
+    expect(firstAccessLogin.status).toBe(302);
+    expect(firstAccessLogin.headers.get('Location')).toBe('/?tab=settings');
+    const cookiePair = (firstAccessLogin.headers.get('Set-Cookie') ?? '').split(';')[0] ?? '';
+    expect(cookiePair).toMatch(/^curtaincall_session=.+/);
+
+    // Owner uses the issued session cookie to set their initial password without current_password
+    const setPwRes = await accessApp.fetch(
+      new Request('https://app.example.com/api/auth/password', {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          'Content-Type': 'application/json',
+          Origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({ new_password: 'owner-phone-password' }),
+      }),
+      testEnv,
+    );
+    expect(setPwRes.status).toBe(200);
+    const setPwJson = (await setPwRes.json()) as {
+      user: { email: string; role: string; hasPassword: boolean };
+    };
+    expect(setPwJson.user.email).toBe('j@joshuahoover.com');
+    expect(setPwJson.user.role).toBe('admin');
+    expect(setPwJson.user.hasPassword).toBe(true);
+
+    // Owner can now sign in normally with email + password
+    const pwLogin = await accessApp.fetch(
+      new Request('https://app.example.com/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({
+          email: 'j@joshuahoover.com',
+          password: 'owner-phone-password',
+        }),
+      }),
+      testEnv,
+    );
+    expect(pwLogin.status).toBe(200);
+
+    // Future Access logins redirect to / once password is set
+    const repeatAccessLogin = await accessApp.fetch(
+      new Request('https://app.example.com/api/auth/access-login', {
+        headers: { Cookie: 'CF_Authorization=owner-jwt' },
+      }),
+      testEnv,
+    );
+    expect(repeatAccessLogin.status).toBe(302);
+    expect(repeatAccessLogin.headers.get('Location')).toBe('/');
   });
 });

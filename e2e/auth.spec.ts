@@ -20,6 +20,9 @@ test.describe('Multi-user public sign-up, sign-in, and account flows', () => {
 
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Sign in to CurtainCall' })).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Site owner? Sign in with Cloudflare Access' }),
+    ).toHaveAttribute('href', '/api/auth/access-login');
     await captureSnapshot('auth-sign-in');
 
     // Switch to Create account tab and verify autofill/accessibility attributes

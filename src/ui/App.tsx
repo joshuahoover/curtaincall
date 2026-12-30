@@ -38,6 +38,7 @@ export function App() {
   const sharedToken = getSharedTokenFromPath();
   const [authLoading, setAuthLoading] = useState(!sharedToken);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [accessLoginEnabled, setAccessLoginEnabled] = useState(false);
   const [tab, setTab] = useState<Tab>(getInitialTabFromSearch);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -64,6 +65,7 @@ export function App() {
       .then((res) => {
         if (!active) return;
         setUser(res.user);
+        setAccessLoginEnabled(Boolean(res.accessLoginEnabled));
       })
       .catch(() => {
         if (!active) return;
@@ -224,7 +226,12 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthView onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthView
+        onAuthenticated={handleAuthenticated}
+        accessLoginEnabled={accessLoginEnabled}
+      />
+    );
   }
 
   const closeNavPopover = () => {

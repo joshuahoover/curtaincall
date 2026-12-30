@@ -475,7 +475,7 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
 
     // --- Auth & Account ---
     if (pathname === '/api/auth/me' && method === 'GET') {
-      await fulfillJson(route, { user: state.currentUser });
+      await fulfillJson(route, { user: state.currentUser, accessLoginEnabled: true });
       return;
     }
 
