@@ -69,6 +69,8 @@ elif [ "${BUCKET_HTTP}" = "404" ]; then
     -d "{\"name\":\"${STATE_BUCKET}\"}" \
     "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/buckets" >/dev/null
   echo "    Created R2 bucket '${STATE_BUCKET}'."
+elif [ "${BUCKET_HTTP}" = "403" ]; then
+  echo "    Skipping R2 bucket API check (HTTP 403 — token lacks Workers R2 Storage scope; assuming bucket already exists and will verify via S3 login)."
 else
   echo "Error: unexpected HTTP ${BUCKET_HTTP} checking R2 bucket '${STATE_BUCKET}'." >&2
   exit 1
@@ -101,8 +103,12 @@ make_policy_reusable "${SHARE_APP_ID}" "${BYPASS_SHARE_POLICY_ID}" "Bypass for s
 
 cd "${INFRA_DIR}"
 
-echo "==> 3. Installing infra npm dependencies..."
-npm ci
+if [ "${SKIP_NPM_CI:-0}" != "1" ]; then
+  echo "==> 3. Installing infra npm dependencies..."
+  npm ci
+else
+  echo "==> 3. Skipping npm ci (SKIP_NPM_CI=1)..."
+fi
 
 echo "==> 4. Logging into Cloudflare R2 Pulumi backend and selecting stack '${STACK_NAME}'..."
 pulumi login "${BACKEND_URL}"
@@ -121,7 +127,7 @@ import_if_missing() {
   local id="$3"
   local protect="$4"
 
-  if printf '%s' "${EXISTING_STATE}" | grep -q "\"${type}::${name}\""; then
+  if printf '%s' "${EXISTING_STATE}" | grep -Fq "::${type}::${name}\""; then
     echo "    [skip] ${name} already in state"
     return 0
   fi
@@ -129,6 +135,7 @@ import_if_missing() {
   echo "    [import] ${name} (${type} <- ${id})"
   pulumi import "${type}" "${name}" "${id}" \
     --yes \
+    --skip-preview \
     --generate-code=false \
     --protect="${protect}"
   EXISTING_STATE="$(pulumi stack export)"

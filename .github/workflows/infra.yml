@@ -25,6 +25,7 @@ on:
           - preview
           - up
           - refresh
+          - bootstrap
 
 concurrency:
   group: infra-${{ github.event_name == 'pull_request' && github.head_ref || 'prod' }}
@@ -57,11 +58,11 @@ jobs:
         run: npm run typecheck
 
   pulumi:
-    name: ${{ github.event_name == 'pull_request' && 'Pulumi Preview' || 'Pulumi Apply' }}
+    name: ${{ github.event_name == 'pull_request' && 'Pulumi Preview' || (github.event_name == 'workflow_dispatch' && inputs.command == 'bootstrap' && 'Pulumi Bootstrap & Import') || 'Pulumi Apply' }}
     needs: validate
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
 
     env:
@@ -100,6 +101,22 @@ jobs:
         working-directory: infra
         run: npm ci
 
+      - name: Bootstrap & Import Existing Resources (Manual Dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.command == 'bootstrap'
+        env:
+          SKIP_NPM_CI: "1"
+        run: |
+          curl -fsSL https://get.pulumi.com | sh
+          export PATH="$HOME/.pulumi/bin:$PATH"
+          ./infra/scripts/bootstrap-and-import.sh
+          if ! git diff --quiet infra/Pulumi.prod.yaml; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add infra/Pulumi.prod.yaml
+            git commit -m "chore(infra): record Pulumi prod stack encryptionsalt [skip ci]"
+            git push origin HEAD:main
+          fi
+
       - name: Pulumi Preview (Pull Request)
         if: github.event_name == 'pull_request'
         uses: pulumi/actions@v7
@@ -125,7 +142,7 @@ jobs:
           comment-on-summary: true
 
       - name: Pulumi Manual Dispatch
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.command != 'bootstrap'
         uses: pulumi/actions@v7
         with:
           command: ${{ inputs.command }}

@@ -58,7 +58,10 @@ Ensure the token stored in GitHub Actions Secrets has these permissions (scoped 
 
 ## 4. One-Time Bootstrap & Import
 
-Run this once locally after creating an R2 S3 API token (scoped to `curtaincall-pulumi-state` with Object Read & Write) and picking a `PULUMI_CONFIG_PASSPHRASE`:
+You can run the one-time bootstrap **either via GitHub Actions (zero local setup)** or locally:
+
+- **Via GitHub Actions (easiest):** After adding `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `PULUMI_CONFIG_PASSPHRASE` to repository secrets, trigger **Actions → Infrastructure (Pulumi) → Run workflow → `command: bootstrap`** (or `gh workflow run infra.yml -f command=bootstrap`). This runs `infra/scripts/bootstrap-and-import.sh`, commits the generated `encryptionsalt` in `infra/Pulumi.prod.yaml` back to `main`, and prints the `pulumi preview --diff` output.
+- **Locally:**
 
 ```bash
 export CLOUDFLARE_API_TOKEN="<your-cloudflare-api-token>"
