@@ -12,6 +12,7 @@ import {
   type WatchlistViewMode,
   type WatchlistViewPreferences,
 } from '../domain/types';
+import { formatFinaleVerb } from '../domain/dates';
 import {
   countUniqueWatchlistItems,
   filterWatchlistGroups,
@@ -2132,9 +2133,10 @@ export function WatchlistView({
                       </div>
                       {(isConfirmedEnd || hasBadges) && (
                         <div className="card-status-row">
-                          {isConfirmedEnd && (
+                          {isConfirmedEnd && item.finaleDate && (
                             <div className="card-ended">
-                              Latest season ended {item.finaleDate}
+                              Latest season {formatFinaleVerb(item.finaleDate)}{' '}
+                              {item.finaleDate}
                             </div>
                           )}
                           {hasBadges && (
@@ -2142,7 +2144,9 @@ export function WatchlistView({
                               {showConfidenceBadge && (
                                 <span className={confidenceBadgeClass(item.dateConfidence)}>
                                   {formatConfidenceLabel(item.dateConfidence)}
-                                  {item.finaleDate ? ` · Ends ${item.finaleDate}` : ''}
+                                  {item.finaleDate
+                                    ? ` · ${formatFinaleVerb(item.finaleDate, { capitalize: true })} ${item.finaleDate}`
+                                    : ''}
                                 </span>
                               )}
                               {item.partSummary && (

@@ -57,6 +57,22 @@ export function diffDays(a: string, b: string): number {
 }
 
 /**
+ * Returns the appropriate verb tense for a season finale date label relative to today (America/New_York).
+ * Dates strictly after today use "ends"/"Ends"; dates on or before today use "ended"/"Ended".
+ */
+export function formatFinaleVerb(
+  finaleDate: string,
+  options?: { capitalize?: boolean; todayNy?: string },
+): 'ends' | 'ended' | 'Ends' | 'Ended' {
+  const todayNy = options?.todayNy ?? getTodayNewYork();
+  const isFuture = finaleDate > todayNy;
+  if (options?.capitalize) {
+    return isFuture ? 'Ends' : 'Ended';
+  }
+  return isFuture ? 'ends' : 'ended';
+}
+
+/**
  * Selects the latest regular season (excluding season_number === 0 Specials).
  * Picks the highest season_number with an air_date <= today + 180 days;
  * otherwise falls back to the highest announced regular season.

@@ -1,4 +1,5 @@
 import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
+import { formatFinaleVerb } from '../domain/dates';
 import type { SearchResult, TitlePreview } from '../domain/types';
 import { api } from './api';
 import { TmdbTitleLink } from './TmdbTitleLink';
@@ -247,7 +248,9 @@ export function QuickAddModal({ open, onClose, onAdded }: QuickAddModalProps) {
               <div className="badge-row">
                 <span className="badge badge-ok">
                   Season {preview.season.seasonNumber} · {preview.season.dateConfidence}
-                  {preview.season.finaleDate ? ` · Ends ${preview.season.finaleDate}` : ''}
+                  {preview.season.finaleDate
+                    ? ` · ${formatFinaleVerb(preview.season.finaleDate, { capitalize: true })} ${preview.season.finaleDate}`
+                    : ''}
                 </span>
                 {preview.season.partSummary && (
                   <span className="badge badge-warn">{preview.season.partSummary}</span>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { formatFinaleVerb } from '../domain/dates';
 import type { InboxItem } from '../domain/types';
 import { api } from './api';
 import { TmdbTitleLink } from './TmdbTitleLink';
@@ -110,7 +111,8 @@ export function InboxView({ refreshSignal, onApproved }: InboxViewProps) {
                   <span className="badge badge-info">{item.sourceName}</span>
                   {item.season?.finaleDate && (
                     <span className="badge badge-ok">
-                      Ends {item.season.finaleDate} ({item.season.dateConfidence})
+                      {formatFinaleVerb(item.season.finaleDate, { capitalize: true })}{' '}
+                      {item.season.finaleDate} ({item.season.dateConfidence})
                     </span>
                   )}
                   {item.season?.partSummary && (

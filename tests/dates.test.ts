@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeNextCheckAt,
   deriveSeasonConfidence,
+  formatFinaleVerb,
   selectLatestSeason,
 } from '../src/domain/dates';
 
@@ -152,6 +153,23 @@ describe('computeNextCheckAt', () => {
 
     expect(computeNextCheckAt({ mediaType: 'movie' }, now, '2026-12-26')).toBe(
       '2027-01-02T12:00:00.000Z',
+    );
+  });
+});
+
+describe('formatFinaleVerb', () => {
+  it('returns ends/Ends for future dates and ended/Ended for today or past dates', () => {
+    expect(formatFinaleVerb('2026-12-30', { todayNy: '2026-12-29' })).toBe('ends');
+    expect(formatFinaleVerb('2026-12-30', { capitalize: true, todayNy: '2026-12-29' })).toBe(
+      'Ends',
+    );
+    expect(formatFinaleVerb('2026-12-29', { todayNy: '2026-12-29' })).toBe('ended');
+    expect(formatFinaleVerb('2026-12-29', { capitalize: true, todayNy: '2026-12-29' })).toBe(
+      'Ended',
+    );
+    expect(formatFinaleVerb('2026-05-03', { todayNy: '2026-12-29' })).toBe('ended');
+    expect(formatFinaleVerb('2026-05-03', { capitalize: true, todayNy: '2026-12-29' })).toBe(
+      'Ended',
     );
   });
 });
