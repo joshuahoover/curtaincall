@@ -8,17 +8,26 @@ import tvAiringFixture from './fixtures/tmdb_tv_airing.json';
 import movieFixture from './fixtures/tmdb_movie.json';
 import rssPodcastXml from './fixtures/rss_podcast_feed.xml?raw';
 
+const OWNER_ID = 'owner-legacy';
+
 async function clearMutableTables() {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_mention_decisions'),
+    env.DB.prepare('DELETE FROM user_sources'),
     env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_order'),
     env.DB.prepare('DELETE FROM watchlist_items'),
+    env.DB.prepare('DELETE FROM watchlist_view_preferences'),
+    env.DB.prepare('DELETE FROM watchlist_shares'),
     env.DB.prepare('DELETE FROM availability'),
     env.DB.prepare('DELETE FROM seasons'),
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM preferred_providers'),
-    env.DB.prepare('DELETE FROM watchlist_shares'),
+    env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
+    env.DB.prepare("UPDATE users SET display_name = 'Joshua', password_hash = NULL, role = 'admin' WHERE id = 'owner-legacy'"),
   ]);
 }
 
@@ -29,6 +38,7 @@ function makeTestEnv(overrides: Partial<Env> = {}): Env {
     CF_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
     CF_ACCESS_AUD: 'aud-123',
     ALLOW_LOCAL_DEV_AUTH: 'false',
+    OWNER_EMAIL: 'j@joshuahoover.com',
     ...overrides,
   };
 }
@@ -69,7 +79,8 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     createTmdb: () => new TmdbAdapter('test-token', makeMockTmdbFetch()),
     createRss: () =>
       new RssSourceAdapter(async () => new Response(rssPodcastXml, { status: 200 })),
-    jwtVerifier: async (token) => token === 'valid-jwt',
+    jwtVerifier: async (token) =>
+      token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
     now: () => new Date('2026-12-26T12:00:00Z'),
   });
 
@@ -318,9 +329,9 @@ describe('API Routes & Auth (Miniflare D1)', () => {
 
       stmts.push(
         env.DB.prepare(
-          `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
-           VALUES (?, ?, ?, 'queued', NULL, NULL, NULL, ?, ?)`,
-        ).bind(wlId, titleId, seasonId, nowIso, nowIso),
+          `INSERT INTO watchlist_items (id, user_id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+           VALUES (?, ?, ?, ?, 'queued', NULL, NULL, NULL, ?, ?)`,
+        ).bind(wlId, OWNER_ID, titleId, seasonId, nowIso, nowIso),
       );
     }
 
@@ -351,7 +362,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     };
     const totalItems = listJson.groups.reduce((sum, g) => sum + g.items.length, 0);
     expect(totalItems).toBe(60);
-    // Constant query count (5 in listWatchlistJoined + 5 in getScoringContext = 10), never scaling with N
+    // Constant query count (1 auth + 4 watchlist + 5 scoring = 10), never scaling with N
     expect(prepareCount).toBeLessThanOrEqual(12);
   });
 
@@ -384,11 +395,11 @@ describe('API Routes & Auth (Miniflare D1)', () => {
            ('a-3h', 't-3', NULL, 'hulu', 'US', 'subscription_base', 'movie', 'ok', 0, ?)`,
       ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
       env.DB.prepare(
-        `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+        `INSERT INTO watchlist_items (id, user_id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
          VALUES
-           ('w-1', 't-1', NULL, 'queued', NULL, NULL, NULL, ?, ?),
-           ('w-2', 't-2', NULL, 'queued', NULL, NULL, NULL, ?, ?),
-           ('w-3', 't-3', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
+           ('w-1', 'owner-legacy', 't-1', NULL, 'queued', NULL, NULL, NULL, ?, ?),
+           ('w-2', 'owner-legacy', 't-2', NULL, 'queued', NULL, NULL, NULL, ?, ?),
+           ('w-3', 'owner-legacy', 't-3', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
       ).bind(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso),
     ]);
 
@@ -638,6 +649,10 @@ describe('API Routes & Auth (Miniflare D1)', () => {
        VALUES ('s-inbox', 'Critic Feed', 'https://example.com/feed.xml', 'critic_rss', 10, 1, '2026-12-26T00:00:00Z')`,
     ).run();
     await env.DB.prepare(
+      `INSERT INTO user_sources (user_id, source_id, name, trust_weight, enabled, subscribed_at)
+       VALUES ('owner-legacy', 's-inbox', 'Critic Feed', 10, 1, '2026-12-26T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
       `INSERT INTO source_mentions (id, source_id, title_id, season_id, item_guid, item_url, item_title, short_attribution, published_at, review_status)
        VALUES ('m-inbox', 's-inbox', 't-inbox', NULL, 'g-1', 'https://example.com/1', 'Review', 'Good', '2026-12-26T00:00:00Z', 'pending')`,
     ).run();
@@ -653,9 +668,9 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     expect(approveRes.status).toBe(200);
 
     const approvedRow = await env.DB.prepare(
-      'SELECT provider_override_id FROM watchlist_items WHERE title_id = ?',
+      'SELECT provider_override_id FROM watchlist_items WHERE user_id = ? AND title_id = ?',
     )
-      .bind('t-inbox')
+      .bind(OWNER_ID, 't-inbox')
       .first<{ provider_override_id: string | null }>();
     expect(approvedRow?.provider_override_id).toBe('netflix');
   });
@@ -678,8 +693,8 @@ describe('API Routes & Auth (Miniflare D1)', () => {
        VALUES ('a-pref-1', 't-pref-1', NULL, 'netflix', 'US', 'subscription_base', 'series_fallback', 'ok', 0, '2026-12-26T00:00:00Z')`,
     ).run();
     await env.DB.prepare(
-      `INSERT INTO watchlist_items (id, title_id, season_id, state, added_at, updated_at)
-       VALUES ('w-pref-1', 't-pref-1', NULL, 'queued', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')`,
+      `INSERT INTO watchlist_items (id, user_id, title_id, season_id, state, added_at, updated_at)
+       VALUES ('w-pref-1', 'owner-legacy', 't-pref-1', NULL, 'queued', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z')`,
     ).run();
 
     // GET /api/watchlist without groupBy defaults to 'none' (All Titles)
@@ -968,8 +983,8 @@ describe('API Routes & Auth (Miniflare D1)', () => {
          VALUES ('t-rate', 'movie', 9901, 'Rate Me', 2026, '2026-01-01', NULL, '["Drama"]', 8.0, 200, 'ok', ?, NULL, ?, ?)`,
       ).bind(nowIso, nowIso, nowIso),
       env.DB.prepare(
-        `INSERT INTO watchlist_items (id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
-         VALUES ('w-rate', 't-rate', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
+        `INSERT INTO watchlist_items (id, user_id, title_id, season_id, state, user_rating, provider_override_id, notes, added_at, updated_at)
+         VALUES ('w-rate', 'owner-legacy', 't-rate', NULL, 'queued', NULL, NULL, NULL, ?, ?)`,
       ).bind(nowIso, nowIso),
     ]);
 
@@ -1031,23 +1046,23 @@ describe('API Routes & Auth (Miniflare D1)', () => {
            ('t-6', 'series', 106, 'Completed Series', 2025, '["Drama"]', '2026-12-06T00:00:00Z')`,
       ),
       env.DB.prepare(
-        `INSERT INTO watchlist_items (id, title_id, state, user_rating, notes, added_at, updated_at)
+        `INSERT INTO watchlist_items (id, user_id, title_id, state, user_rating, notes, added_at, updated_at)
          VALUES
-           ('w-1', 't-1', 'queued', NULL, 'Recommended by friend', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z'),
-           ('w-2', 't-2', 'completed', 4.5, 'Amazing ending', '2026-12-02T00:00:00Z', '2026-12-12T00:00:00Z'),
-           ('w-3', 't-3', 'dropped', 1.5, NULL, '2026-12-03T00:00:00Z', '2026-12-11T00:00:00Z'),
-           ('w-4', 't-4', 'watching', 4.0, 'Halfway through', '2026-12-04T00:00:00Z', '2026-12-15T00:00:00Z'),
-           ('w-5', 't-5', 'dismissed', NULL, 'Not interested', '2026-12-05T00:00:00Z', '2026-12-16T00:00:00Z'),
-           ('w-6', 't-6', 'completed', 5.0, 'All-time favorite', '2026-12-06T00:00:00Z', '2026-12-14T00:00:00Z')`,
+           ('w-1', 'owner-legacy', 't-1', 'queued', NULL, 'Recommended by friend', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z'),
+           ('w-2', 'owner-legacy', 't-2', 'completed', 4.5, 'Amazing ending', '2026-12-02T00:00:00Z', '2026-12-12T00:00:00Z'),
+           ('w-3', 'owner-legacy', 't-3', 'dropped', 1.5, NULL, '2026-12-03T00:00:00Z', '2026-12-11T00:00:00Z'),
+           ('w-4', 'owner-legacy', 't-4', 'watching', 4.0, 'Halfway through', '2026-12-04T00:00:00Z', '2026-12-15T00:00:00Z'),
+           ('w-5', 'owner-legacy', 't-5', 'dismissed', NULL, 'Not interested', '2026-12-05T00:00:00Z', '2026-12-16T00:00:00Z'),
+           ('w-6', 'owner-legacy', 't-6', 'completed', 5.0, 'All-time favorite', '2026-12-06T00:00:00Z', '2026-12-14T00:00:00Z')`,
       ),
       env.DB.prepare(
-        `INSERT INTO watchlist_order (watchlist_item_id, position, updated_at)
+        `INSERT INTO watchlist_order (watchlist_item_id, user_id, position, updated_at)
          VALUES
-           ('w-6', 0, '2026-12-15T00:00:00Z'),
-           ('w-2', 1, '2026-12-15T00:00:00Z'),
-           ('w-4', 2, '2026-12-15T00:00:00Z'),
-           ('w-1', 3, '2026-12-15T00:00:00Z'),
-           ('w-3', 4, '2026-12-15T00:00:00Z')`,
+           ('w-6', 'owner-legacy', 0, '2026-12-15T00:00:00Z'),
+           ('w-2', 'owner-legacy', 1, '2026-12-15T00:00:00Z'),
+           ('w-4', 'owner-legacy', 2, '2026-12-15T00:00:00Z'),
+           ('w-1', 'owner-legacy', 3, '2026-12-15T00:00:00Z'),
+           ('w-3', 'owner-legacy', 4, '2026-12-15T00:00:00Z')`,
       ),
     ]);
 
@@ -1110,11 +1125,13 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       notes: string | null;
     };
     const shared = (await publicRes.json()) as {
+      ownerDisplayName: string;
       watchlist: SharedItem[];
       watched: SharedItem[];
       updatedAt: string;
     };
 
+    expect(shared.ownerDisplayName).toBe('Joshua');
     expect(shared.updatedAt).toBe('2026-12-26T12:00:00.000Z');
     expect(
       shared.watchlist.map((item) => [item.rank, item.name, item.state, item.userRating, item.notes]),
@@ -1128,5 +1145,273 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       [1, 'Completed Series', 'completed', 5.0, 'All-time favorite'],
       [2, 'Completed Film', 'completed', 4.5, 'Amazing ending'],
     ]);
+  });
+
+  it('supports public sign-up, login, logout, profile/password updates, strict multi-user isolation, and admin-only refresh', async () => {
+    const testEnv = makeTestEnv({
+      CF_ACCESS_TEAM_DOMAIN: undefined,
+      CF_ACCESS_AUD: undefined,
+    });
+
+    const extractCookie = (res: Response): string => {
+      const setCookie = res.headers.get('Set-Cookie') ?? '';
+      const pair = setCookie.split(';')[0] ?? '';
+      expect(pair).toMatch(/^curtaincall_session=.+/);
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).toContain('SameSite=Lax');
+      expect(setCookie).toContain('Secure');
+      return pair;
+    };
+
+    // Unauthenticated /api/auth/me returns 200 { user: null }
+    const anonMe = await app.fetch(new Request('https://app.example.com/api/auth/me'), testEnv);
+    expect(anonMe.status).toBe(200);
+    expect(await anonMe.json()).toEqual({ user: null });
+
+    // Sign up Alice (member)
+    const aliceSignup = await app.fetch(
+      new Request('https://app.example.com/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({
+          email: 'Alice@Example.com',
+          password: 'correct horse battery',
+          display_name: 'Alice',
+        }),
+      }),
+      testEnv,
+    );
+    expect(aliceSignup.status).toBe(201);
+    const aliceCookie = extractCookie(aliceSignup);
+    const aliceBody = (await aliceSignup.json()) as {
+      user: { id: string; email: string; displayName: string; role: string; hasPassword: boolean };
+    };
+    expect(aliceBody.user.email).toBe('alice@example.com');
+    expect(aliceBody.user.displayName).toBe('Alice');
+    expect(aliceBody.user.role).toBe('member');
+    expect(aliceBody.user.hasPassword).toBe(true);
+
+    // Duplicate sign-up is rejected with 409
+    const dupSignup = await app.fetch(
+      new Request('https://app.example.com/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({ email: 'alice@example.com', password: 'another-password' }),
+      }),
+      testEnv,
+    );
+    expect(dupSignup.status).toBe(409);
+
+    // Sign up Bob (member)
+    const bobSignup = await app.fetch(
+      new Request('https://app.example.com/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({
+          email: 'bob@example.com',
+          password: 'bob-secret-password',
+          display_name: 'Bob',
+        }),
+      }),
+      testEnv,
+    );
+    expect(bobSignup.status).toBe(201);
+    const bobCookie = extractCookie(bobSignup);
+
+    const aliceHeaders = {
+      Cookie: aliceCookie,
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+    const bobHeaders = {
+      Cookie: bobCookie,
+      'Content-Type': 'application/json',
+      Origin: 'https://app.example.com',
+    };
+
+    // Non-admin member gets 403 on POST /api/admin/refresh
+    const memberRefresh = await app.fetch(
+      new Request('https://app.example.com/api/admin/refresh', {
+        method: 'POST',
+        headers: aliceHeaders,
+      }),
+      testEnv,
+    );
+    expect(memberRefresh.status).toBe(403);
+
+    // Alice adds Severance to her watchlist
+    const aliceAdd = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({ tmdb_id: 95396, media_type: 'series', notes: 'Alice secret note' }),
+      }),
+      testEnv,
+    );
+    expect(aliceAdd.status).toBe(201);
+    const aliceItem = ((await aliceAdd.json()) as { item: { id: string } }).item;
+
+    // Bob sees an empty watchlist (strict isolation)
+    const bobList = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', { headers: { Cookie: bobCookie } }),
+      testEnv,
+    );
+    expect(bobList.status).toBe(200);
+    const bobGroups = ((await bobList.json()) as { groups: Array<{ items: unknown[] }> }).groups;
+    expect(bobGroups).toEqual([]);
+
+    // Bob cannot PATCH, DELETE, or reorder Alice's watchlist item
+    const idorPatch = await app.fetch(
+      new Request(`https://app.example.com/api/watchlist/${aliceItem.id}`, {
+        method: 'PATCH',
+        headers: bobHeaders,
+        body: JSON.stringify({ state: 'completed' }),
+      }),
+      testEnv,
+    );
+    expect(idorPatch.status).toBe(404);
+
+    const idorDelete = await app.fetch(
+      new Request(`https://app.example.com/api/watchlist/${aliceItem.id}`, {
+        method: 'DELETE',
+        headers: bobHeaders,
+      }),
+      testEnv,
+    );
+    expect(idorDelete.status).toBe(404);
+
+    const idorOrder = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/order', {
+        method: 'PUT',
+        headers: bobHeaders,
+        body: JSON.stringify({ item_ids: [aliceItem.id] }),
+      }),
+      testEnv,
+    );
+    expect(idorOrder.status).toBe(400);
+
+    // Bob can also add Severance (reuses shared title, gets his own watchlist row)
+    const bobAdd = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', {
+        method: 'POST',
+        headers: bobHeaders,
+        body: JSON.stringify({ tmdb_id: 95396, media_type: 'series', notes: 'Bob note' }),
+      }),
+      testEnv,
+    );
+    expect(bobAdd.status).toBe(201);
+
+    // Alice's share link shows only Alice's list with Alice's display name
+    const aliceShareRes = await app.fetch(
+      new Request('https://app.example.com/api/watchlist/share', {
+        method: 'POST',
+        headers: aliceHeaders,
+      }),
+      testEnv,
+    );
+    const { token: aliceToken } = (await aliceShareRes.json()) as { token: string };
+    const sharedAliceRes = await app.fetch(
+      new Request(`https://app.example.com/api/shared/watchlist/${aliceToken}`),
+      testEnv,
+    );
+    expect(sharedAliceRes.status).toBe(200);
+    const sharedAlice = (await sharedAliceRes.json()) as {
+      ownerDisplayName: string;
+      watchlist: Array<{ notes: string | null }>;
+    };
+    expect(sharedAlice.ownerDisplayName).toBe('Alice');
+    expect(sharedAlice.watchlist).toHaveLength(1);
+    expect(sharedAlice.watchlist[0]?.notes).toBe('Alice secret note');
+
+    // Profile update + password change + login verification
+    const profileRes = await app.fetch(
+      new Request('https://app.example.com/api/auth/profile', {
+        method: 'PATCH',
+        headers: aliceHeaders,
+        body: JSON.stringify({ display_name: 'Alice Wonder' }),
+      }),
+      testEnv,
+    );
+    expect(profileRes.status).toBe(200);
+    expect(((await profileRes.json()) as { user: { displayName: string } }).user.displayName).toBe(
+      'Alice Wonder',
+    );
+
+    const wrongPwChange = await app.fetch(
+      new Request('https://app.example.com/api/auth/password', {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({
+          current_password: 'wrong-password',
+          new_password: 'new-strong-password',
+        }),
+      }),
+      testEnv,
+    );
+    expect(wrongPwChange.status).toBe(401);
+
+    const okPwChange = await app.fetch(
+      new Request('https://app.example.com/api/auth/password', {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({
+          current_password: 'correct horse battery',
+          new_password: 'new-strong-password',
+        }),
+      }),
+      testEnv,
+    );
+    expect(okPwChange.status).toBe(200);
+
+    // Logout invalidates session cookie
+    const logoutRes = await app.fetch(
+      new Request('https://app.example.com/api/auth/logout', {
+        method: 'POST',
+        headers: aliceHeaders,
+      }),
+      testEnv,
+    );
+    expect(logoutRes.status).toBe(204);
+
+    const afterLogout = await app.fetch(
+      new Request('https://app.example.com/api/watchlist', { headers: { Cookie: aliceCookie } }),
+      testEnv,
+    );
+    expect(afterLogout.status).toBe(401);
+
+    // Login fails with old password and succeeds with new password
+    const badLogin = await app.fetch(
+      new Request('https://app.example.com/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({
+          email: 'alice@example.com',
+          password: 'correct horse battery',
+        }),
+      }),
+      testEnv,
+    );
+    expect(badLogin.status).toBe(401);
+
+    const goodLogin = await app.fetch(
+      new Request('https://app.example.com/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+        body: JSON.stringify({
+          email: 'alice@example.com',
+          password: 'new-strong-password',
+        }),
+      }),
+      testEnv,
+    );
+    expect(goodLogin.status).toBe(200);
+    const freshCookie = extractCookie(goodLogin);
+    const freshMe = await app.fetch(
+      new Request('https://app.example.com/api/auth/me', { headers: { Cookie: freshCookie } }),
+      testEnv,
+    );
+    expect(((await freshMe.json()) as { user: { displayName: string } }).user.displayName).toBe(
+      'Alice Wonder',
+    );
   });
 });

@@ -13,15 +13,22 @@ import tvAiringFixture from './fixtures/tmdb_tv_airing.json';
 import movieFixture from './fixtures/tmdb_movie.json';
 import rssPodcastXml from './fixtures/rss_podcast_feed.xml?raw';
 
+const OWNER_ID = 'owner-legacy';
+
 async function clearMutableTables() {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_mention_decisions'),
+    env.DB.prepare('DELETE FROM user_sources'),
     env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_order'),
     env.DB.prepare('DELETE FROM watchlist_items'),
     env.DB.prepare('DELETE FROM availability'),
     env.DB.prepare('DELETE FROM seasons'),
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
+    env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
   ]);
 }
 
@@ -34,7 +41,7 @@ describe('Refresh Jobs (Miniflare D1)', () => {
     const repo = new Repository(env.DB);
     const now = new Date('2026-12-26T12:00:00Z');
 
-    await repo.createSource({
+    await repo.subscribeUserToSource(OWNER_ID, {
       name: 'The Watch',
       feedUrl: 'https://feeds.example.com/watch.xml',
       sourceType: 'podcast',
@@ -102,7 +109,7 @@ describe('Refresh Jobs (Miniflare D1)', () => {
       { now: later },
     );
     expect(secondStats.mentionsCreated).toBe(0);
-    expect((await repo.listInboxJoined('pending')).length).toBe(2);
+    expect((await repo.listInboxJoined(OWNER_ID, 'pending')).length).toBe(2);
   });
 
   it('refreshes both due series and due movies while preserving user notes/ratings on date shifts', async () => {
@@ -148,17 +155,17 @@ describe('Refresh Jobs (Miniflare D1)', () => {
       nextCheckAt: '2026-12-25T00:00:00Z',
     });
 
-    const wSeries = await repo.addOrReactivateWatchlistItem({
+    const wSeries = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: series.id,
       seasonId: season.id,
       notes: 'Heard on The Watch',
       nowIso: '2026-12-20T00:00:00Z',
     });
-    await repo.updateWatchlistItem(wSeries.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, wSeries.item.id, {
       userRating: 5,
       nowIso: '2026-12-21T00:00:00Z',
     });
-    await repo.addOrReactivateWatchlistItem({
+    await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: movie.id,
       seasonId: null,
       notes: 'Watch on Max',
@@ -193,7 +200,7 @@ describe('Refresh Jobs (Miniflare D1)', () => {
     expect(updatedSeason?.date_confidence).toBe('confirmed');
     expect(updatedSeason?.last_changed_at).toBe(now.toISOString());
 
-    const preservedWatchlist = await repo.getWatchlistItemById(wSeries.item.id);
+    const preservedWatchlist = await repo.getWatchlistItemById(OWNER_ID, wSeries.item.id);
     expect(preservedWatchlist?.notes).toBe('Heard on The Watch');
     expect(preservedWatchlist?.user_rating).toBe(5);
 
@@ -201,21 +208,38 @@ describe('Refresh Jobs (Miniflare D1)', () => {
     expect(movieAvail.some((a) => a.provider_id === 'max')).toBe(true);
   });
 
-  it('never exceeds MAX_SUBREQUESTS_PER_RUN in runScheduledRefresh', async () => {
+  it('never exceeds MAX_SUBREQUESTS_PER_RUN and prunes expired sessions in runScheduledRefresh', async () => {
     const repo = new Repository(env.DB);
+    const now = new Date('2026-12-26T12:00:00Z');
+    await repo.createSession({
+      userId: OWNER_ID,
+      tokenHash: 'expired-hash',
+      expiresAt: '2026-12-25T00:00:00Z',
+      nowIso: '2026-12-01T00:00:00Z',
+    });
+    await repo.createSession({
+      userId: OWNER_ID,
+      tokenHash: 'active-hash',
+      expiresAt: '2027-01-25T00:00:00Z',
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+
     const result = await runScheduledRefresh(
       repo,
       new RssSourceAdapter(async () => new Response('', { status: 500 })),
       new TmdbAdapter('tok', async () => new Response('', { status: 500 })),
+      now,
     );
     expect(result.subrequestsUsed).toBeLessThanOrEqual(MAX_SUBREQUESTS_PER_RUN);
+    expect(await repo.getSessionWithUser('expired-hash', now.toISOString())).toBeNull();
+    expect(await repo.getSessionWithUser('active-hash', now.toISOString())).not.toBeNull();
   });
 
   it('polls web_page sources, matches HTML titles, and deduplicates across refreshes', async () => {
     const repo = new Repository(env.DB);
     const now = new Date('2026-12-26T12:00:00Z');
 
-    await repo.createSource({
+    await repo.subscribeUserToSource(OWNER_ID, {
       name: 'Critic Roundup',
       feedUrl: 'https://critic.example.com/best-of-2026',
       sourceType: 'web_page',
@@ -279,7 +303,7 @@ describe('Refresh Jobs (Miniflare D1)', () => {
       { now: later },
     );
     expect(second.mentionsCreated).toBe(1);
-    const inbox = await repo.listInboxJoined('pending');
+    const inbox = await repo.listInboxJoined(OWNER_ID, 'pending');
     expect(inbox.map((i) => i.title.name).sort()).toEqual(['Dune: Part Two', 'Severance']);
   });
 });

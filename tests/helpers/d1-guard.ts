@@ -16,19 +16,23 @@ import {
 export const DEFAULT_SMALL_TABLES = new Set<string>([
   'providers',
   'sources',
-  'taste_preferences',
-  'preferred_providers',
-  'watchlist_order',
-  'watchlist_view_preferences',
-  'watchlist_shares',
 ]);
 
 export const GROWING_TABLES = new Set<string>([
+  'users',
+  'sessions',
   'titles',
   'seasons',
   'availability',
   'watchlist_items',
+  'watchlist_order',
+  'watchlist_view_preferences',
+  'watchlist_shares',
+  'preferred_providers',
+  'taste_preferences',
   'source_mentions',
+  'user_sources',
+  'user_mention_decisions',
 ]);
 
 export interface QueryPlanViolation {
@@ -159,8 +163,8 @@ export async function auditExecutedQueryPlans(
       const canonicalTable = aliasMap.get(scannedToken) ?? scannedToken;
       if (allowedTables.has(canonicalTable)) continue;
 
-      // Partial index scans (`idx_watchlist_items_high_rating`) only scan matching subset rows
-      if (detail.includes('idx_watchlist_items_high_rating')) continue;
+      // Partial index scans (`idx_watchlist_items_user_high_rating`) only scan matching subset rows
+      if (detail.includes('idx_watchlist_items_user_high_rating')) continue;
 
       violations.push({
         sql: normalizedSql,
@@ -236,6 +240,7 @@ export function checkBudgetFailures(
 }
 
 export interface SeedDatasetOptions {
+  userId?: string;
   activeWatchlistCount: number;
   inactiveWatchlistCount: number;
   unlistedHistoricalTitles: number;
@@ -246,6 +251,7 @@ export interface SeedDatasetOptions {
 }
 
 export interface SeededDatasetIds {
+  userId: string;
   activeWatchlistIds: string[];
   inactiveWatchlistIds: string[];
   activeTitleIds: string[];
@@ -272,9 +278,19 @@ export async function seedScaledDataset(
   rawDb: D1Database,
   options: SeedDatasetOptions,
 ): Promise<SeededDatasetIds> {
+  const userId = options.userId ?? 'owner-legacy';
   const nowIso = options.nowIso ?? '2026-12-27T12:00:00Z';
   const providersPerTitle = options.providersPerTitle ?? 4;
   const stmts: D1PreparedStatement[] = [];
+
+  stmts.push(
+    rawDb
+      .prepare(
+        `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, 'Perf User', NULL, 'admin', ?, ?)`,
+      )
+      .bind(userId, userId === 'owner-legacy' ? 'j@joshuahoover.com' : `${userId}@example.com`, nowIso, nowIso),
+  );
 
   const sourceId = 'perf-source-1';
   stmts.push(
@@ -286,6 +302,13 @@ export async function seedScaledDataset(
          ) VALUES (?, 'Perf Podcast', 'https://feeds.example.com/perf.xml', 'podcast', 14, NULL, 1, ?, ?, 0)`,
       )
       .bind(sourceId, nowIso, '2026-12-26T00:00:00Z'),
+    rawDb
+      .prepare(
+        `INSERT OR IGNORE INTO user_sources (
+           user_id, source_id, name, trust_weight, enabled, subscribed_at
+         ) VALUES (?, ?, 'Perf Podcast', 14, 1, ?)`,
+      )
+      .bind(userId, sourceId, nowIso),
   );
 
   const activeWatchlistIds: string[] = [];
@@ -309,7 +332,7 @@ export async function seedScaledDataset(
     stmts.push(
       rawDb
         .prepare(
-          `INSERT INTO titles (
+          `INSERT OR IGNORE INTO titles (
              id, media_type, tmdb_id, name, release_year, release_date,
              overview_short, poster_path, genres_json, vote_average, vote_count,
              sync_status, last_checked_at, last_changed_at, next_check_at, created_at
@@ -327,7 +350,7 @@ export async function seedScaledDataset(
         stmts.push(
           rawDb
             .prepare(
-              `INSERT INTO seasons (
+              `INSERT OR IGNORE INTO seasons (
                  id, title_id, season_number, episode_count, premiere_date, finale_date,
                  date_confidence, part_summary, status, sync_status,
                  last_checked_at, last_changed_at, next_check_at
@@ -343,7 +366,7 @@ export async function seedScaledDataset(
       stmts.push(
         rawDb
           .prepare(
-            `INSERT INTO availability (
+            `INSERT OR IGNORE INTO availability (
                id, title_id, season_id, provider_id, region, monetization_type,
                availability_scope, sync_status, miss_count, last_verified_at
              ) VALUES (?, ?, ?, ?, 'US', 'subscription_base', ?, 'ok', 0, ?)`,
@@ -360,7 +383,7 @@ export async function seedScaledDataset(
     }
 
     if (i < options.activeWatchlistCount) {
-      const wlId = `perf-wl-active-${i}`;
+      const wlId = `perf-wl-${userId}-active-${i}`;
       const state = i % 3 === 0 ? 'watching' : 'queued';
       const rating = i % 5 === 0 ? 4.5 : null;
       activeWatchlistIds.push(wlId);
@@ -369,20 +392,20 @@ export async function seedScaledDataset(
         rawDb
           .prepare(
             `INSERT INTO watchlist_items (
-               id, title_id, season_id, state, user_rating, provider_override_id,
+               id, user_id, title_id, season_id, state, user_rating, provider_override_id,
                notes, added_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
           )
-          .bind(wlId, titleId, latestSeasonId, state, rating, nowIso, nowIso),
+          .bind(wlId, userId, titleId, latestSeasonId, state, rating, nowIso, nowIso),
         rawDb
           .prepare(
-            `INSERT INTO watchlist_order (watchlist_item_id, position, updated_at)
-             VALUES (?, ?, ?)`,
+            `INSERT INTO watchlist_order (watchlist_item_id, user_id, position, updated_at)
+             VALUES (?, ?, ?, ?)`,
           )
-          .bind(wlId, i, nowIso),
+          .bind(wlId, userId, i, nowIso),
       );
     } else if (i < options.activeWatchlistCount + options.inactiveWatchlistCount) {
-      const wlId = `perf-wl-inactive-${i}`;
+      const wlId = `perf-wl-${userId}-inactive-${i}`;
       const state = i % 2 === 0 ? 'completed' : 'dismissed';
       const rating = state === 'completed' ? 4.0 : null;
       inactiveWatchlistIds.push(wlId);
@@ -390,11 +413,11 @@ export async function seedScaledDataset(
         rawDb
           .prepare(
             `INSERT INTO watchlist_items (
-               id, title_id, season_id, state, user_rating, provider_override_id,
+               id, user_id, title_id, season_id, state, user_rating, provider_override_id,
                notes, added_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
           )
-          .bind(wlId, titleId, latestSeasonId, state, rating, nowIso, nowIso),
+          .bind(wlId, userId, titleId, latestSeasonId, state, rating, nowIso, nowIso),
       );
     } else {
       historicalTitleIds.push(titleId);
@@ -408,7 +431,7 @@ export async function seedScaledDataset(
     stmts.push(
       rawDb
         .prepare(
-          `INSERT INTO source_mentions (
+          `INSERT OR IGNORE INTO source_mentions (
              id, source_id, title_id, season_id, item_guid, item_url,
              item_title, short_attribution, published_at, review_status
            ) VALUES (?, ?, ?, ?, ?, 'https://feeds.example.com/ep', 'Episode', 'Mentioned', ?, 'pending')`,
@@ -420,15 +443,22 @@ export async function seedScaledDataset(
   for (let m = 0; m < options.dismissedMentions; m++) {
     const titleIdx = (options.activeWatchlistCount + options.pendingMentions + m) % totalTitles;
     const titleId = `perf-title-${titleIdx}`;
+    const mentionId = `perf-mention-dismissed-${m}`;
     stmts.push(
       rawDb
         .prepare(
-          `INSERT INTO source_mentions (
+          `INSERT OR IGNORE INTO source_mentions (
              id, source_id, title_id, season_id, item_guid, item_url,
              item_title, short_attribution, published_at, review_status
-           ) VALUES (?, ?, ?, NULL, ?, 'https://feeds.example.com/ep', 'Episode', 'Mentioned', ?, 'dismissed')`,
+           ) VALUES (?, ?, ?, NULL, ?, 'https://feeds.example.com/ep', 'Episode', 'Mentioned', ?, 'pending')`,
         )
-        .bind(`perf-mention-dismissed-${m}`, sourceId, titleId, `guid-d-${m}`, nowIso),
+        .bind(mentionId, sourceId, titleId, `guid-d-${m}`, nowIso),
+      rawDb
+        .prepare(
+          `INSERT OR IGNORE INTO user_mention_decisions (user_id, mention_id, review_status, decided_at)
+           VALUES (?, ?, 'dismissed', ?)`,
+        )
+        .bind(userId, mentionId, nowIso),
     );
   }
 
@@ -439,6 +469,7 @@ export async function seedScaledDataset(
   }
 
   return {
+    userId,
     activeWatchlistIds,
     inactiveWatchlistIds,
     activeTitleIds,

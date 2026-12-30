@@ -3,6 +3,7 @@ import { groupWatchlistItems } from '../../src/domain/grouping';
 import {
   DEFAULT_WATCHLIST_VIEW_PREFERENCES,
   TMDB_GENRES,
+  type AuthUser,
   type GroupByOption,
   type InboxItem,
   type MediaType,
@@ -24,6 +25,8 @@ import type {
 const FIXED_TODAY_NY = '2026-06-15';
 
 export interface MockApiState {
+  currentUser: AuthUser | null;
+  accounts: Array<{ user: AuthUser; password: string }>;
   providers: ProviderDto[];
   preferredProviderIds: string[];
   viewPreferences: WatchlistViewPreferences;
@@ -418,7 +421,18 @@ function createInitialState(): MockApiState {
     },
   };
 
+  const defaultAdmin: AuthUser = {
+    id: 'owner-legacy',
+    email: 'j@joshuahoover.com',
+    displayName: 'Joshua',
+    role: 'admin',
+    hasPassword: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+
   return {
+    currentUser: defaultAdmin,
+    accounts: [{ user: defaultAdmin, password: 'password123' }],
     providers,
     preferredProviderIds: ['prov-apple', 'prov-max'],
     viewPreferences: { ...DEFAULT_WATCHLIST_VIEW_PREFERENCES },
@@ -458,6 +472,97 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
     const method = request.method();
     const url = new URL(request.url());
     const pathname = url.pathname;
+
+    // --- Auth & Account ---
+    if (pathname === '/api/auth/me' && method === 'GET') {
+      await fulfillJson(route, { user: state.currentUser });
+      return;
+    }
+
+    if (pathname === '/api/auth/signup' && method === 'POST') {
+      const body = request.postDataJSON() as {
+        email: string;
+        password: string;
+        display_name?: string;
+      };
+      const email = body.email.trim().toLowerCase();
+      if (state.accounts.some((a) => a.user.email === email)) {
+        await fulfillJson(
+          route,
+          { error: 'An account with this email already exists', code: 'CONFLICT' },
+          409,
+        );
+        return;
+      }
+      const user: AuthUser = {
+        id: `user-${++idCounter}`,
+        email,
+        displayName: body.display_name?.trim() || email.split('@')[0] || 'Member',
+        role: 'member',
+        hasPassword: true,
+        createdAt: '2026-06-15T12:00:00Z',
+      };
+      state.accounts.push({ user, password: body.password });
+      state.currentUser = user;
+      await fulfillJson(route, { user }, 201);
+      return;
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const body = request.postDataJSON() as { email: string; password: string };
+      const email = body.email.trim().toLowerCase();
+      const match = state.accounts.find((a) => a.user.email === email && a.password === body.password);
+      if (!match) {
+        await fulfillJson(
+          route,
+          { error: 'Invalid email or password', code: 'UNAUTHORIZED' },
+          401,
+        );
+        return;
+      }
+      state.currentUser = match.user;
+      await fulfillJson(route, { user: match.user });
+      return;
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      state.currentUser = null;
+      await route.fulfill({ status: 204 });
+      return;
+    }
+
+    if (pathname === '/api/auth/profile' && method === 'PATCH') {
+      if (!state.currentUser) {
+        await fulfillJson(route, { error: 'Authentication required', code: 'UNAUTHORIZED' }, 401);
+        return;
+      }
+      const body = request.postDataJSON() as { display_name: string };
+      state.currentUser = { ...state.currentUser, displayName: body.display_name.trim() };
+      const acc = state.accounts.find((a) => a.user.id === state.currentUser?.id);
+      if (acc) acc.user = state.currentUser;
+      await fulfillJson(route, { user: state.currentUser });
+      return;
+    }
+
+    if (pathname === '/api/auth/password' && method === 'POST') {
+      if (!state.currentUser) {
+        await fulfillJson(route, { error: 'Authentication required', code: 'UNAUTHORIZED' }, 401);
+        return;
+      }
+      const body = request.postDataJSON() as { current_password?: string; new_password: string };
+      const acc = state.accounts.find((a) => a.user.id === state.currentUser?.id);
+      if (acc && state.currentUser.hasPassword && body.current_password !== acc.password) {
+        await fulfillJson(route, { error: 'Current password is incorrect', code: 'UNAUTHORIZED' }, 401);
+        return;
+      }
+      if (acc) {
+        acc.password = body.new_password;
+        acc.user = { ...acc.user, hasPassword: true };
+        state.currentUser = acc.user;
+      }
+      await fulfillJson(route, { user: state.currentUser });
+      return;
+    }
 
     // --- Providers ---
     if (pathname === '/api/providers' && method === 'GET') {
@@ -570,6 +675,7 @@ export async function installMockApi(page: Page): Promise<MockApiState> {
       const watched = toShared(state.watchlistItems.filter((item) => item.state === 'completed'));
 
       await fulfillJson(route, {
+        ownerDisplayName: state.currentUser?.displayName ?? 'Joshua',
         watchlist,
         watched,
         updatedAt: '2026-06-15T12:00:00Z',

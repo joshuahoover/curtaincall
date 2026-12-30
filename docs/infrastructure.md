@@ -6,11 +6,11 @@ CurtainCall splits infrastructure cleanly across **Wrangler** (Worker deployment
 
 | Layer | Managed By | Source of Truth | Resources |
 |---|---|---|---|
-| **Worker runtime & edge routing** | Wrangler | `wrangler.toml`, `.github/workflows/deploy.yml` | `curtaincall` Worker script, Static Assets (`dist/`), D1 binding (`DB`), Cron trigger (`0 */6 * * *`), `workers_dev`, `preview_urls`, Custom Domains (`curtaincall.joshuahoover.com`, `curtaincall.us`, `www.curtaincall.us`), plaintext `[vars]` (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), required secret contract (`TMDB_READ_TOKEN`), Observability Logs & Traces |
+| **Worker runtime & edge routing** | Wrangler | `wrangler.toml`, `.github/workflows/deploy.yml` | `curtaincall` Worker script, Static Assets (`dist/`), D1 binding (`DB`), Cron trigger (`0 */2 * * *`), `workers_dev`, `preview_urls`, Custom Domains (`curtaincall.joshuahoover.com`, `curtaincall.us`, `www.curtaincall.us`), plaintext `[vars]` (`OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), required secret contract (`TMDB_READ_TOKEN`), Observability Logs & Traces |
 | **D1 database schema** | Wrangler | `migrations/*.sql` | SQLite tables, indexes, and schema migrations |
 | **D1 database resource** | Pulumi (`infra/`) | `infra/src/d1.ts` | `curtaincall` D1 database (`2b8086fb-de93-4408-87e1-571d19e5fe2e`), `readReplication = disabled`, `protect: true` |
 | **Dedicated domain zone & TLS** | Pulumi (`infra/`) | `infra/src/zone.ts` | `curtaincall.us` zone (`998a92b2eaa45f08ea5f244b7ccf888d`, `protect: true`) + 10 explicit `ZoneSetting`s (`ssl = full`, `always_use_https = on`, `min_tls_version = 1.2`, `automatic_https_rewrites = on`, `tls_1_3 = on`, `brotli = on`, `http3 = on`, `ipv6 = on`, `opportunistic_encryption = on`, `security_level = medium`) |
-| **Cloudflare Zero Trust Access** | Pulumi (`infra/`) | `infra/src/access.ts` | 3 reusable `ZeroTrustAccessPolicy` resources + 3 self-hosted `ZeroTrustAccessApplication` resources (`CurtainCall`, `CurtainCall Public Share`, `CurtainCall PWA Public Assets`) across all 4 hostnames |
+| **Cloudflare Zero Trust Access** | Pulumi (`infra/`) | `infra/src/access.ts` | 4 reusable `ZeroTrustAccessPolicy` resources + 3 self-hosted `ZeroTrustAccessApplication` resources (`CurtainCall` with public bypass for app-level multi-user auth, `CurtainCall Public Share`, `CurtainCall PWA Public Assets`) across all 4 hostnames |
 | **Account-shared Cloudflare resources** | Read-only Pulumi lookups | `infra/src/index.ts` | `joshuahoover.com` zone (`e3637d509aad59e62b841591a5e4460a`), `jhoover.cloudflareaccess.com` Zero Trust org, `One-time PIN` IdP (`39cece64-db36-4f66-98d9-5c11d400e82e`) |
 
 > **Why Wrangler + Pulumi instead of Pulumi-only?**

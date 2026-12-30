@@ -10,8 +10,9 @@ routes = [
   { pattern = "www.curtaincall.us", custom_domain = true },
 ]
 
-# Non-secret Access identifiers (values must match the `CurtainCall` Zero Trust Access app in infra/).
+# Non-secret identifiers & bootstrap admin email.
 [vars]
+OWNER_EMAIL = "j@joshuahoover.com"
 CF_ACCESS_TEAM_DOMAIN = "jhoover.cloudflareaccess.com"
 CF_ACCESS_AUD = "7b7e80bdf4fdcf6ee7df7a4a6a615d8ea550fe97f058bd5bc7118d680bb43362"
 
@@ -32,7 +33,7 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/health"]
 
 [triggers]
-crons = ["0 */6 * * *"]
+crons = ["0 */2 * * *"]
 
 [observability]
 enabled = true

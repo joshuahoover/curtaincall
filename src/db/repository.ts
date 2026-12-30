@@ -12,6 +12,7 @@ import {
   ReviewStatus,
   SeasonRecord,
   SeasonStatus,
+  SessionRecord,
   SortOption,
   SourceMentionRecord,
   SourceRecord,
@@ -20,6 +21,8 @@ import {
   TastePreferenceRecord,
   TitleRecord,
   UpstreamProvider,
+  UserRecord,
+  UserRole,
   WatchlistItemRecord,
   WatchlistShareInfo,
   WatchlistState,
@@ -95,12 +98,194 @@ export interface TitleSourceTrustRow {
   trust_weight: number;
 }
 
+export interface WatchlistShareLookup extends WatchlistShareInfo {
+  userId: string;
+  ownerDisplayName: string;
+}
+
 const ADDON_NAME_REGEX = /(Amazon|Apple TV|Roku) Channel$/i;
 
 export class Repository {
   constructor(private readonly db: D1Database) {}
 
-  // --- Providers ---
+  // --- Users & Sessions ---
+
+  async getUserById(id: string): Promise<UserRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .bind(id)
+      .first<UserRecord>();
+  }
+
+  async getUserByEmail(email: string): Promise<UserRecord | null> {
+    return this.db
+      .prepare('SELECT * FROM users WHERE email = ?')
+      .bind(email.trim().toLowerCase())
+      .first<UserRecord>();
+  }
+
+  async createUser(input: {
+    id?: string;
+    email: string;
+    displayName: string;
+    passwordHash: string | null;
+    role: UserRole;
+    nowIso: string;
+  }): Promise<UserRecord> {
+    const id = input.id ?? crypto.randomUUID();
+    const email = input.email.trim().toLowerCase();
+    await this.db
+      .prepare(
+        `INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, email, input.displayName.trim(), input.passwordHash, input.role, input.nowIso, input.nowIso)
+      .run();
+
+    const created = await this.getUserById(id);
+    if (!created) {
+      throw new Error('Failed to create user');
+    }
+    return created;
+  }
+
+  async updateUserProfile(
+    userId: string,
+    displayName: string,
+    nowIso: string,
+  ): Promise<UserRecord | null> {
+    const res = await this.db
+      .prepare('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?')
+      .bind(displayName.trim(), nowIso, userId)
+      .run();
+    if ((res.meta.changes ?? 0) === 0) return null;
+    return this.getUserById(userId);
+  }
+
+  async updateUserPassword(
+    userId: string,
+    passwordHash: string,
+    nowIso: string,
+  ): Promise<boolean> {
+    const res = await this.db
+      .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+      .bind(passwordHash, nowIso, userId)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async createSession(input: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: string;
+    nowIso: string;
+  }): Promise<SessionRecord> {
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, input.userId, input.tokenHash, input.expiresAt, input.nowIso, input.nowIso)
+      .run();
+    return {
+      id,
+      user_id: input.userId,
+      token_hash: input.tokenHash,
+      expires_at: input.expiresAt,
+      created_at: input.nowIso,
+      last_seen_at: input.nowIso,
+    };
+  }
+
+  async getSessionWithUser(
+    tokenHash: string,
+    nowIso: string,
+  ): Promise<{ session: SessionRecord; user: UserRecord } | null> {
+    interface SessionUserRow {
+      s_id: string;
+      s_user_id: string;
+      s_token_hash: string;
+      s_expires_at: string;
+      s_created_at: string;
+      s_last_seen_at: string;
+      u_id: string;
+      u_email: string;
+      u_display_name: string;
+      u_password_hash: string | null;
+      u_role: UserRole;
+      u_created_at: string;
+      u_updated_at: string;
+    }
+
+    const row = await this.db
+      .prepare(
+        `SELECT
+           s.id AS s_id, s.user_id AS s_user_id, s.token_hash AS s_token_hash,
+           s.expires_at AS s_expires_at, s.created_at AS s_created_at, s.last_seen_at AS s_last_seen_at,
+           u.id AS u_id, u.email AS u_email, u.display_name AS u_display_name,
+           u.password_hash AS u_password_hash, u.role AS u_role,
+           u.created_at AS u_created_at, u.updated_at AS u_updated_at
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ?`,
+      )
+      .bind(tokenHash, nowIso)
+      .first<SessionUserRow>();
+
+    if (!row) return null;
+
+    return {
+      session: {
+        id: row.s_id,
+        user_id: row.s_user_id,
+        token_hash: row.s_token_hash,
+        expires_at: row.s_expires_at,
+        created_at: row.s_created_at,
+        last_seen_at: row.s_last_seen_at,
+      },
+      user: {
+        id: row.u_id,
+        email: row.u_email,
+        display_name: row.u_display_name,
+        password_hash: row.u_password_hash,
+        role: row.u_role,
+        created_at: row.u_created_at,
+        updated_at: row.u_updated_at,
+      },
+    };
+  }
+
+  async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM sessions WHERE token_hash = ?')
+      .bind(tokenHash)
+      .run();
+  }
+
+  async deleteOtherUserSessions(userId: string, keepSessionId: string | null): Promise<void> {
+    if (keepSessionId) {
+      await this.db
+        .prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?')
+        .bind(userId, keepSessionId)
+        .run();
+    } else {
+      await this.db
+        .prepare('DELETE FROM sessions WHERE user_id = ?')
+        .bind(userId)
+        .run();
+    }
+  }
+
+  async deleteExpiredSessions(nowIso: string): Promise<number> {
+    const res = await this.db
+      .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+      .bind(nowIso)
+      .run();
+    return res.meta.changes ?? 0;
+  }
+
+  // --- Providers (Shared Catalog) & Preferred Providers (Per-User) ---
 
   async listProviders(): Promise<ProviderRecord[]> {
     const { results } = await this.db
@@ -157,21 +342,24 @@ export class Repository {
       .first<ProviderRecord>();
   }
 
-  async listPreferredProviders(): Promise<ProviderRecord[]> {
+  async listPreferredProviders(userId: string): Promise<ProviderRecord[]> {
     const { results } = await this.db
       .prepare(
         `SELECT p.id, p.tmdb_provider_id, p.canonical_name, p.is_addon, p.logo_path
          FROM preferred_providers pp
          JOIN providers p ON p.id = pp.provider_id
+         WHERE pp.user_id = ?
          ORDER BY pp.position ASC`,
       )
+      .bind(userId)
       .all<ProviderRecord>();
     return results;
   }
 
-  async listPreferredProviderIds(): Promise<string[]> {
+  async listPreferredProviderIds(userId: string): Promise<string[]> {
     const { results } = await this.db
-      .prepare('SELECT provider_id FROM preferred_providers ORDER BY position ASC')
+      .prepare('SELECT provider_id FROM preferred_providers WHERE user_id = ? ORDER BY position ASC')
+      .bind(userId)
       .all<{ provider_id: string }>();
     return results.map((r) => r.provider_id);
   }
@@ -200,7 +388,11 @@ export class Repository {
     return null;
   }
 
-  async savePreferredProviders(providerIds: string[], nowIso: string): Promise<string[]> {
+  async savePreferredProviders(
+    userId: string,
+    providerIds: string[],
+    nowIso: string,
+  ): Promise<string[]> {
     const deduped: string[] = [];
     const seen = new Set<string>();
     for (const id of providerIds) {
@@ -211,7 +403,10 @@ export class Repository {
     }
 
     const { results: existingRows } = await this.db
-      .prepare('SELECT provider_id, position FROM preferred_providers ORDER BY position ASC')
+      .prepare(
+        'SELECT provider_id, position FROM preferred_providers WHERE user_id = ? ORDER BY position ASC',
+      )
+      .bind(userId)
       .all<{ provider_id: string; position: number }>();
 
     const existingPosById = new Map<string, number>();
@@ -224,8 +419,8 @@ export class Repository {
       if (!seen.has(row.provider_id)) {
         stmts.push(
           this.db
-            .prepare('DELETE FROM preferred_providers WHERE provider_id = ?')
-            .bind(row.provider_id),
+            .prepare('DELETE FROM preferred_providers WHERE user_id = ? AND provider_id = ?')
+            .bind(userId, row.provider_id),
         );
       }
     }
@@ -236,13 +431,13 @@ export class Repository {
         stmts.push(
           this.db
             .prepare(
-              `INSERT INTO preferred_providers (provider_id, position, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(provider_id) DO UPDATE SET
+              `INSERT INTO preferred_providers (user_id, provider_id, position, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(user_id, provider_id) DO UPDATE SET
                  position = excluded.position,
                  updated_at = excluded.updated_at`,
             )
-            .bind(id, i, nowIso),
+            .bind(userId, id, i, nowIso),
         );
       }
     }
@@ -253,7 +448,7 @@ export class Repository {
     return deduped;
   }
 
-  // --- Titles ---
+  // --- Titles (Shared Catalog) ---
 
   async getTitleById(id: string): Promise<TitleRecord | null> {
     return this.db
@@ -364,7 +559,7 @@ export class Repository {
       .run();
   }
 
-  // --- Seasons ---
+  // --- Seasons (Shared Catalog) ---
 
   async getSeasonById(id: string): Promise<SeasonRecord | null> {
     return this.db.prepare('SELECT * FROM seasons WHERE id = ?').bind(id).first<SeasonRecord>();
@@ -454,7 +649,7 @@ export class Repository {
       .run();
   }
 
-  // --- Availability Sync & Debouncing ---
+  // --- Availability Sync & Debouncing (Shared Catalog) ---
 
   async listAvailabilityForTarget(
     titleId: string,
@@ -486,12 +681,6 @@ export class Repository {
     }));
   }
 
-  /**
-   * Synchronizes availability on a valid upstream `ok` response.
-   * Upserts returned providers with miss_count=0 and sync_status='ok'.
-   * For previously active rows omitted from `providers`, increments miss_count
-   * and marks sync_status='removed' once miss_count >= MISS_REMOVAL_THRESHOLD.
-   */
   async syncAvailabilityOk(
     titleId: string,
     seasonId: string | null,
@@ -632,7 +821,6 @@ export class Repository {
       }
     }
 
-    // Increment miss_count for active rows omitted from this healthy response
     for (const prev of existingRows) {
       if (prev.sync_status === 'removed') continue;
       const key = `${prev.provider_id}|${prev.region}|${prev.monetization_type}`;
@@ -658,10 +846,6 @@ export class Repository {
     return { changed };
   }
 
-  /**
-   * Handles a healthy `ok_empty` response: increments miss_count on all active rows,
-   * removing them once miss_count >= MISS_REMOVAL_THRESHOLD.
-   */
   async syncAvailabilityOkEmpty(
     titleId: string,
     seasonId: string | null,
@@ -692,9 +876,6 @@ export class Repository {
     return { changed };
   }
 
-  /**
-   * Handles transient upstream errors: marks active rows stale without incrementing miss_count.
-   */
   async markAvailabilityStale(titleId: string, seasonId: string | null): Promise<void> {
     if (seasonId === null) {
       await this.db
@@ -715,31 +896,37 @@ export class Repository {
     }
   }
 
-  // --- Watchlist ---
+  // --- Watchlist (Per-User) ---
 
-  async getWatchlistItemById(id: string): Promise<WatchlistItemRecord | null> {
+  async getWatchlistItemById(userId: string, id: string): Promise<WatchlistItemRecord | null> {
     return this.db
-      .prepare('SELECT * FROM watchlist_items WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT * FROM watchlist_items WHERE id = ? AND user_id = ?')
+      .bind(id, userId)
       .first<WatchlistItemRecord>();
   }
 
-  async getWatchlistItemByTitleId(titleId: string): Promise<WatchlistItemRecord | null> {
+  async getWatchlistItemByTitleId(
+    userId: string,
+    titleId: string,
+  ): Promise<WatchlistItemRecord | null> {
     return this.db
-      .prepare('SELECT * FROM watchlist_items WHERE title_id = ?')
-      .bind(titleId)
+      .prepare('SELECT * FROM watchlist_items WHERE user_id = ? AND title_id = ?')
+      .bind(userId, titleId)
       .first<WatchlistItemRecord>();
   }
 
-  async addOrReactivateWatchlistItem(input: {
-    titleId: string;
-    seasonId: string | null;
-    notes: string | null;
-    providerOverrideId?: string | null;
-    nowIso: string;
-  }): Promise<{ item: WatchlistItemRecord; status: 'created' | 'reactivated' | 'conflict' }> {
+  async addOrReactivateWatchlistItem(
+    userId: string,
+    input: {
+      titleId: string;
+      seasonId: string | null;
+      notes: string | null;
+      providerOverrideId?: string | null;
+      nowIso: string;
+    },
+  ): Promise<{ item: WatchlistItemRecord; status: 'created' | 'reactivated' | 'conflict' }> {
     const providerOverrideId = input.providerOverrideId ?? null;
-    const existing = await this.getWatchlistItemByTitleId(input.titleId);
+    const existing = await this.getWatchlistItemByTitleId(userId, input.titleId);
     if (existing) {
       if (existing.state === 'dismissed' || existing.state === 'dropped') {
         await this.db
@@ -749,11 +936,14 @@ export class Repository {
                  notes = COALESCE(?, notes),
                  provider_override_id = COALESCE(provider_override_id, ?),
                  updated_at = ?
-             WHERE id = ?`,
+             WHERE id = ? AND user_id = ?`,
           )
-          .bind(input.seasonId, input.notes, providerOverrideId, input.nowIso, existing.id)
+          .bind(input.seasonId, input.notes, providerOverrideId, input.nowIso, existing.id, userId)
           .run();
-        return { item: (await this.getWatchlistItemById(existing.id))!, status: 'reactivated' };
+        return {
+          item: (await this.getWatchlistItemById(userId, existing.id))!,
+          status: 'reactivated',
+        };
       }
       return { item: existing, status: 'conflict' };
     }
@@ -762,17 +952,27 @@ export class Repository {
     await this.db
       .prepare(
         `INSERT INTO watchlist_items (
-           id, title_id, season_id, state, user_rating, provider_override_id,
+           id, user_id, title_id, season_id, state, user_rating, provider_override_id,
            notes, added_at, updated_at
-         ) VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, 'queued', NULL, ?, ?, ?, ?)`,
       )
-      .bind(id, input.titleId, input.seasonId, providerOverrideId, input.notes, input.nowIso, input.nowIso)
+      .bind(
+        id,
+        userId,
+        input.titleId,
+        input.seasonId,
+        providerOverrideId,
+        input.notes,
+        input.nowIso,
+        input.nowIso,
+      )
       .run();
 
-    return { item: (await this.getWatchlistItemById(id))!, status: 'created' };
+    return { item: (await this.getWatchlistItemById(userId, id))!, status: 'created' };
   }
 
   async updateWatchlistItem(
+    userId: string,
     id: string,
     patch: {
       state?: WatchlistState;
@@ -783,7 +983,7 @@ export class Repository {
       nowIso: string;
     },
   ): Promise<WatchlistItemRecord | null> {
-    const existing = await this.getWatchlistItemById(id);
+    const existing = await this.getWatchlistItemById(userId, id);
     if (!existing) return null;
 
     const nextState = patch.state !== undefined ? patch.state : existing.state;
@@ -800,32 +1000,33 @@ export class Repository {
         `UPDATE watchlist_items
          SET state = ?, user_rating = ?, notes = ?, provider_override_id = ?,
              season_id = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND user_id = ?`,
       )
-      .bind(nextState, nextRating, nextNotes, nextOverride, nextSeasonId, patch.nowIso, id)
+      .bind(nextState, nextRating, nextNotes, nextOverride, nextSeasonId, patch.nowIso, id, userId)
       .run();
 
-    return this.getWatchlistItemById(id);
+    return this.getWatchlistItemById(userId, id);
   }
 
-  async deleteWatchlistItem(id: string): Promise<boolean> {
+  async deleteWatchlistItem(userId: string, id: string): Promise<boolean> {
     const res = await this.db
-      .prepare('DELETE FROM watchlist_items WHERE id = ?')
-      .bind(id)
+      .prepare('DELETE FROM watchlist_items WHERE id = ? AND user_id = ?')
+      .bind(id, userId)
       .run();
     return (res.meta.changes ?? 0) > 0;
   }
 
-  async findMissingWatchlistItemId(ids: string[]): Promise<string | null> {
+  async findMissingWatchlistItemId(userId: string, ids: string[]): Promise<string | null> {
     if (ids.length === 0) return null;
     const unique = [...new Set(ids)];
     const stmts: D1PreparedStatement[] = [];
-    for (const chunk of chunkArray(unique)) {
+    // Chunk to 85 so user_id + IN (...) stays safely under D1's 100-param ceiling
+    for (const chunk of chunkArray(unique, 85)) {
       const placeholders = chunk.map(() => '?').join(', ');
       stmts.push(
         this.db
-          .prepare(`SELECT id FROM watchlist_items WHERE id IN (${placeholders})`)
-          .bind(...chunk),
+          .prepare(`SELECT id FROM watchlist_items WHERE user_id = ? AND id IN (${placeholders})`)
+          .bind(userId, ...chunk),
       );
     }
 
@@ -842,13 +1043,15 @@ export class Repository {
     return null;
   }
 
-  async getWatchlistOrder(): Promise<Map<string, number>> {
+  async getWatchlistOrder(userId: string): Promise<Map<string, number>> {
     const { results } = await this.db
       .prepare(
         `SELECT watchlist_item_id, position
          FROM watchlist_order
+         WHERE user_id = ?
          ORDER BY position ASC`,
       )
+      .bind(userId)
       .all<{ watchlist_item_id: string; position: number }>();
 
     const map = new Map<string, number>();
@@ -858,12 +1061,8 @@ export class Repository {
     return map;
   }
 
-  /**
-   * Saves the single global custom order across the watchlist.
-   * Merges cleanly when only a subset of items is provided
-   * (e.g., when inactive items are hidden or a filter is active).
-   */
   async saveWatchlistOrder(
+    userId: string,
     orderedItemIds: string[],
     nowIso: string,
   ): Promise<string[]> {
@@ -880,8 +1079,10 @@ export class Repository {
       .prepare(
         `SELECT watchlist_item_id, position
          FROM watchlist_order
+         WHERE user_id = ?
          ORDER BY position ASC`,
       )
+      .bind(userId)
       .all<{ watchlist_item_id: string; position: number }>();
 
     const existingPosById = new Map<string, number>();
@@ -924,13 +1125,13 @@ export class Repository {
           this.db
             .prepare(
               `INSERT INTO watchlist_order (
-                 watchlist_item_id, position, updated_at
-               ) VALUES (?, ?, ?)
+                 watchlist_item_id, user_id, position, updated_at
+               ) VALUES (?, ?, ?, ?)
                ON CONFLICT(watchlist_item_id) DO UPDATE SET
                  position = excluded.position,
                  updated_at = excluded.updated_at`,
             )
-            .bind(id, i, nowIso),
+            .bind(id, userId, i, nowIso),
         );
       }
     }
@@ -961,16 +1162,20 @@ export class Repository {
     return out;
   }
 
-  async listWatchlistJoined(scope: WatchlistQueryScope = 'active'): Promise<WatchlistJoinedRow[]> {
-    const activeFilter =
+  async listWatchlistJoined(
+    userId: string,
+    scope: WatchlistQueryScope = 'active',
+  ): Promise<WatchlistJoinedRow[]> {
+    const statePredicate =
       scope === 'watched'
-        ? `WHERE w.state = 'completed'`
+        ? `w.state = 'completed'`
         : scope === 'visible'
-          ? `WHERE w.state IN ('queued', 'watching', 'completed')`
-          : `WHERE w.state IN ('queued', 'watching')`;
+          ? `w.state IN ('queued', 'watching', 'completed')`
+          : `w.state IN ('queued', 'watching')`;
 
     interface WatchlistWithTitleRow {
       w_id: string;
+      w_user_id: string;
       w_title_id: string;
       w_season_id: string | null;
       w_state: WatchlistState;
@@ -1000,7 +1205,7 @@ export class Repository {
     const { results: joinedItems } = await this.db
       .prepare(
         `SELECT
-           w.id AS w_id, w.title_id AS w_title_id, w.season_id AS w_season_id,
+           w.id AS w_id, w.user_id AS w_user_id, w.title_id AS w_title_id, w.season_id AS w_season_id,
            w.state AS w_state, w.user_rating AS w_user_rating,
            w.provider_override_id AS w_provider_override_id,
            w.notes AS w_notes, w.added_at AS w_added_at, w.updated_at AS w_updated_at,
@@ -1013,9 +1218,10 @@ export class Repository {
            t.next_check_at AS t_next_check_at, t.created_at AS t_created_at
          FROM watchlist_items w
          JOIN titles t ON t.id = w.title_id
-         ${activeFilter}
+         WHERE w.user_id = ? AND ${statePredicate}
          ORDER BY w.added_at DESC`,
       )
+      .bind(userId)
       .all<WatchlistWithTitleRow>();
 
     if (joinedItems.length === 0) {
@@ -1029,17 +1235,19 @@ export class Repository {
           `SELECT s.*
            FROM watchlist_items w
            CROSS JOIN seasons s ON s.title_id = w.title_id
-           ${activeFilter}
+           WHERE w.user_id = ? AND ${statePredicate}
            ORDER BY s.title_id ASC, s.season_number DESC`,
         )
+        .bind(userId)
         .all<SeasonRecord>(),
       this.db
         .prepare(
           `SELECT a.*
            FROM watchlist_items w
            CROSS JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
-           ${activeFilter}`,
+           WHERE w.user_id = ? AND ${statePredicate}`,
         )
+        .bind(userId)
         .all<AvailabilityRecord>(),
     ]);
 
@@ -1085,6 +1293,7 @@ export class Repository {
     for (const row of joinedItems) {
       const item: WatchlistItemRecord = {
         id: row.w_id,
+        user_id: row.w_user_id,
         title_id: row.w_title_id,
         season_id: row.w_season_id,
         state: row.w_state,
@@ -1137,9 +1346,12 @@ export class Repository {
     return rows;
   }
 
-  // --- Due Media for Refresh ---
+  // --- Due Media for Refresh (Shared Catalog) ---
 
-  async listDueSeasons(nowIso: string, limit: number): Promise<Array<{ season: SeasonRecord; title: TitleRecord }>> {
+  async listDueSeasons(
+    nowIso: string,
+    limit: number,
+  ): Promise<Array<{ season: SeasonRecord; title: TitleRecord }>> {
     const { results } = await this.db
       .prepare(
         `SELECT s.*
@@ -1148,7 +1360,7 @@ export class Repository {
          WHERE s.next_check_at <= ?
            AND (
              EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = s.title_id AND w.state IN ('queued', 'watching'))
-             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = s.title_id AND m.review_status = 'pending')
+             OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = s.title_id)
            )
          ORDER BY s.next_check_at ASC
          LIMIT ?`,
@@ -1199,7 +1411,7 @@ export class Repository {
              AND t.next_check_at IS NULL
              AND (
                EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
-               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
+               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id)
              )
            LIMIT ?`,
         )
@@ -1212,7 +1424,7 @@ export class Repository {
              AND t.next_check_at <= ?
              AND (
                EXISTS (SELECT 1 FROM watchlist_items w WHERE w.title_id = t.id AND w.state IN ('queued', 'watching'))
-               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id AND m.review_status = 'pending')
+               OR EXISTS (SELECT 1 FROM source_mentions m WHERE m.title_id = t.id)
              )
            ORDER BY t.next_check_at ASC
            LIMIT ?`,
@@ -1232,27 +1444,27 @@ export class Repository {
     return combined;
   }
 
-  // --- Sources & Source Mentions (Inbox) ---
+  // --- Shared Sources & Source Mentions (Global Ingestion) ---
 
-  async listSources(): Promise<SourceRecord[]> {
+  async listSharedSources(): Promise<SourceRecord[]> {
     const { results } = await this.db
       .prepare('SELECT * FROM sources ORDER BY name ASC')
       .all<SourceRecord>();
     return results;
   }
 
-  async getSourceById(id: string): Promise<SourceRecord | null> {
+  async getSharedSourceById(id: string): Promise<SourceRecord | null> {
     return this.db.prepare('SELECT * FROM sources WHERE id = ?').bind(id).first<SourceRecord>();
   }
 
-  async getSourceByUrl(feedUrl: string): Promise<SourceRecord | null> {
+  async getSharedSourceByUrl(feedUrl: string): Promise<SourceRecord | null> {
     return this.db
       .prepare('SELECT * FROM sources WHERE feed_url = ?')
       .bind(feedUrl)
       .first<SourceRecord>();
   }
 
-  async createSource(input: {
+  async createSharedSource(input: {
     name: string;
     feedUrl: string;
     sourceType: SourceType;
@@ -1269,29 +1481,10 @@ export class Repository {
       )
       .bind(id, input.name, input.feedUrl, input.sourceType, input.trustWeight, input.nowIso)
       .run();
-    return (await this.getSourceById(id))!;
+    return (await this.getSharedSourceById(id))!;
   }
 
-  async updateSource(
-    id: string,
-    patch: { name?: string; trustWeight?: number; enabled?: boolean },
-  ): Promise<SourceRecord | null> {
-    const existing = await this.getSourceById(id);
-    if (!existing) return null;
-
-    const nextName = patch.name !== undefined ? patch.name : existing.name;
-    const nextTrust = patch.trustWeight !== undefined ? patch.trustWeight : existing.trust_weight;
-    const nextEnabled =
-      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
-
-    await this.db
-      .prepare('UPDATE sources SET name = ?, trust_weight = ?, enabled = ? WHERE id = ?')
-      .bind(nextName, nextTrust, nextEnabled, id)
-      .run();
-    return this.getSourceById(id);
-  }
-
-  async deleteSource(id: string): Promise<boolean> {
+  async deleteSharedSource(id: string): Promise<boolean> {
     const res = await this.db.prepare('DELETE FROM sources WHERE id = ?').bind(id).run();
     return (res.meta.changes ?? 0) > 0;
   }
@@ -1365,6 +1558,190 @@ export class Repository {
     return (res.meta.changes ?? 0) > 0;
   }
 
+  // --- Per-User Source Subscriptions & Inbox Decisions ---
+
+  async seedDefaultSourcesForUser(userId: string, nowIso: string): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO user_sources (user_id, source_id, name, trust_weight, enabled, subscribed_at)
+         SELECT ?, id, name, trust_weight, enabled, ?
+         FROM sources
+         WHERE id LIKE 'seed-%'`,
+      )
+      .bind(userId, nowIso)
+      .run();
+  }
+
+  async listUserSources(userId: string): Promise<SourceRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT
+           s.id,
+           us.name,
+           s.feed_url,
+           s.source_type,
+           us.trust_weight,
+           s.etag,
+           us.enabled,
+           s.last_polled_at,
+           s.next_check_at,
+           s.consecutive_failures
+         FROM user_sources us
+         JOIN sources s ON s.id = us.source_id
+         WHERE us.user_id = ?
+         ORDER BY us.name ASC`,
+      )
+      .bind(userId)
+      .all<SourceRecord>();
+    return results;
+  }
+
+  async getUserSourceById(userId: string, sourceId: string): Promise<SourceRecord | null> {
+    return this.db
+      .prepare(
+        `SELECT
+           s.id,
+           us.name,
+           s.feed_url,
+           s.source_type,
+           us.trust_weight,
+           s.etag,
+           us.enabled,
+           s.last_polled_at,
+           s.next_check_at,
+           s.consecutive_failures
+         FROM user_sources us
+         JOIN sources s ON s.id = us.source_id
+         WHERE us.user_id = ? AND us.source_id = ?`,
+      )
+      .bind(userId, sourceId)
+      .first<SourceRecord>();
+  }
+
+  async countUserSources(userId: string): Promise<number> {
+    const row = await this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM user_sources WHERE user_id = ?')
+      .bind(userId)
+      .first<{ cnt: number }>();
+    return row?.cnt ?? 0;
+  }
+
+  async subscribeUserToSource(
+    userId: string,
+    input: {
+      name: string;
+      feedUrl: string;
+      sourceType: SourceType;
+      trustWeight: number;
+      nowIso: string;
+    },
+  ): Promise<{ status: 'created'; source: SourceRecord } | { status: 'conflict' }> {
+    let shared = await this.getSharedSourceByUrl(input.feedUrl);
+    if (shared) {
+      const existingSub = await this.getUserSourceById(userId, shared.id);
+      if (existingSub) {
+        return { status: 'conflict' };
+      }
+      const stmts: D1PreparedStatement[] = [
+        this.db
+          .prepare(
+            `INSERT INTO user_sources (user_id, source_id, name, trust_weight, enabled, subscribed_at)
+             VALUES (?, ?, ?, ?, 1, ?)`,
+          )
+          .bind(userId, shared.id, input.name, input.trustWeight, input.nowIso),
+      ];
+      if (shared.enabled === 0) {
+        stmts.push(
+          this.db
+            .prepare('UPDATE sources SET enabled = 1, next_check_at = ? WHERE id = ?')
+            .bind(input.nowIso, shared.id),
+        );
+      }
+      await this.db.batch(stmts);
+      const subscribed = await this.getUserSourceById(userId, shared.id);
+      return { status: 'created', source: subscribed! };
+    }
+
+    const sourceId = crypto.randomUUID();
+    await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT INTO sources (
+             id, name, feed_url, source_type, trust_weight, etag,
+             enabled, last_polled_at, next_check_at, consecutive_failures
+           ) VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, 0)`,
+        )
+        .bind(sourceId, input.name, input.feedUrl, input.sourceType, input.trustWeight, input.nowIso),
+      this.db
+        .prepare(
+          `INSERT INTO user_sources (user_id, source_id, name, trust_weight, enabled, subscribed_at)
+           VALUES (?, ?, ?, ?, 1, ?)`,
+        )
+        .bind(userId, sourceId, input.name, input.trustWeight, input.nowIso),
+    ]);
+    shared = await this.getUserSourceById(userId, sourceId);
+    return { status: 'created', source: shared! };
+  }
+
+  async updateUserSource(
+    userId: string,
+    sourceId: string,
+    patch: { name?: string; trustWeight?: number; enabled?: boolean },
+  ): Promise<SourceRecord | null> {
+    const existing = await this.getUserSourceById(userId, sourceId);
+    if (!existing) return null;
+
+    const nextName = patch.name !== undefined ? patch.name : existing.name;
+    const nextTrust = patch.trustWeight !== undefined ? patch.trustWeight : existing.trust_weight;
+    const nextEnabled =
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
+
+    await this.db
+      .prepare(
+        'UPDATE user_sources SET name = ?, trust_weight = ?, enabled = ? WHERE user_id = ? AND source_id = ?',
+      )
+      .bind(nextName, nextTrust, nextEnabled, userId, sourceId)
+      .run();
+
+    await this.syncSharedSourcePollingState(sourceId);
+    return this.getUserSourceById(userId, sourceId);
+  }
+
+  async unsubscribeUserFromSource(userId: string, sourceId: string): Promise<boolean> {
+    const res = await this.db
+      .prepare('DELETE FROM user_sources WHERE user_id = ? AND source_id = ?')
+      .bind(userId, sourceId)
+      .run();
+    const deleted = (res.meta.changes ?? 0) > 0;
+    if (deleted) {
+      await this.syncSharedSourcePollingState(sourceId);
+    }
+    return deleted;
+  }
+
+  /**
+   * Keeps shared source polling active whenever at least one user has an enabled
+   * subscription, and pauses polling for non-seeded custom feeds once nobody follows them.
+   */
+  private async syncSharedSourcePollingState(sourceId: string): Promise<void> {
+    const activeSub = await this.db
+      .prepare('SELECT 1 AS has_sub FROM user_sources WHERE source_id = ? AND enabled = 1 LIMIT 1')
+      .bind(sourceId)
+      .first<{ has_sub: number }>();
+
+    if (activeSub) {
+      await this.db
+        .prepare('UPDATE sources SET enabled = 1 WHERE id = ? AND enabled = 0')
+        .bind(sourceId)
+        .run();
+    } else if (!sourceId.startsWith('seed-')) {
+      await this.db
+        .prepare('UPDATE sources SET enabled = 0 WHERE id = ? AND enabled = 1')
+        .bind(sourceId)
+        .run();
+    }
+  }
+
   async getSourceMentionById(id: string): Promise<SourceMentionRecord | null> {
     return this.db
       .prepare('SELECT * FROM source_mentions WHERE id = ?')
@@ -1372,76 +1749,165 @@ export class Repository {
       .first<SourceMentionRecord>();
   }
 
-  async setSourceMentionStatus(id: string, status: ReviewStatus): Promise<SourceMentionRecord | null> {
-    const existing = await this.getSourceMentionById(id);
+  async setUserMentionDecision(
+    userId: string,
+    mentionId: string,
+    status: 'approved' | 'dismissed',
+    nowIso: string,
+  ): Promise<SourceMentionRecord | null> {
+    const existing = await this.db
+      .prepare(
+        `SELECT m.*
+         FROM source_mentions m
+         LEFT JOIN user_sources us ON us.user_id = ? AND us.source_id = m.source_id
+         LEFT JOIN user_mention_decisions d ON d.user_id = ? AND d.mention_id = m.id
+         WHERE m.id = ? AND (us.source_id IS NOT NULL OR d.mention_id IS NOT NULL)`,
+      )
+      .bind(userId, userId, mentionId)
+      .first<SourceMentionRecord>();
+
     if (!existing) return null;
+
     await this.db
-      .prepare('UPDATE source_mentions SET review_status = ? WHERE id = ?')
-      .bind(status, id)
+      .prepare(
+        `INSERT INTO user_mention_decisions (user_id, mention_id, review_status, decided_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, mention_id) DO UPDATE SET
+           review_status = excluded.review_status,
+           decided_at = excluded.decided_at`,
+      )
+      .bind(userId, mentionId, status, nowIso)
       .run();
-    return this.getSourceMentionById(id);
+
+    return { ...existing, review_status: status };
   }
 
-  async listInboxJoined(status: ReviewStatus): Promise<InboxJoinedRow[]> {
-    const { results: mentions } = await this.db
-      .prepare(
-        `SELECT * FROM source_mentions
-         WHERE review_status = ?
-         ORDER BY COALESCE(published_at, '') DESC, id DESC`,
-      )
-      .bind(status)
-      .all<SourceMentionRecord>();
+  async listInboxJoined(userId: string, status: ReviewStatus): Promise<InboxJoinedRow[]> {
+    interface MentionWithSourceRow {
+      id: string;
+      source_id: string;
+      title_id: string;
+      season_id: string | null;
+      item_guid: string;
+      item_url: string;
+      item_title: string;
+      short_attribution: string;
+      published_at: string | null;
+      s_name: string;
+      s_feed_url: string;
+      s_source_type: SourceType;
+      s_trust_weight: number;
+      s_etag: string | null;
+      s_enabled: number;
+      s_last_polled_at: string | null;
+      s_next_check_at: string;
+      s_consecutive_failures: number;
+    }
 
-    if (mentions.length === 0) {
+    const { results: mentionRows } =
+      status === 'pending'
+        ? await this.db
+            .prepare(
+              `SELECT
+                 m.id, m.source_id, m.title_id, m.season_id, m.item_guid, m.item_url,
+                 m.item_title, m.short_attribution, m.published_at,
+                 us.name AS s_name, s.feed_url AS s_feed_url, s.source_type AS s_source_type,
+                 us.trust_weight AS s_trust_weight, s.etag AS s_etag, us.enabled AS s_enabled,
+                 s.last_polled_at AS s_last_polled_at, s.next_check_at AS s_next_check_at,
+                 s.consecutive_failures AS s_consecutive_failures
+               FROM user_sources us
+               CROSS JOIN source_mentions m ON m.source_id = us.source_id
+               JOIN sources s ON s.id = us.source_id
+               LEFT JOIN user_mention_decisions d ON d.user_id = us.user_id AND d.mention_id = m.id
+               WHERE us.user_id = ? AND us.enabled = 1 AND d.mention_id IS NULL
+               ORDER BY COALESCE(m.published_at, '') DESC, m.id DESC
+               LIMIT 200`,
+            )
+            .bind(userId)
+            .all<MentionWithSourceRow>()
+        : await this.db
+            .prepare(
+              `SELECT
+                 m.id, m.source_id, m.title_id, m.season_id, m.item_guid, m.item_url,
+                 m.item_title, m.short_attribution, m.published_at,
+                 COALESCE(us.name, s.name) AS s_name, s.feed_url AS s_feed_url, s.source_type AS s_source_type,
+                 COALESCE(us.trust_weight, s.trust_weight) AS s_trust_weight, s.etag AS s_etag,
+                 COALESCE(us.enabled, 0) AS s_enabled,
+                 s.last_polled_at AS s_last_polled_at, s.next_check_at AS s_next_check_at,
+                 s.consecutive_failures AS s_consecutive_failures
+               FROM user_mention_decisions d
+               JOIN source_mentions m ON m.id = d.mention_id
+               JOIN sources s ON s.id = m.source_id
+               LEFT JOIN user_sources us ON us.user_id = d.user_id AND us.source_id = m.source_id
+               WHERE d.user_id = ? AND d.review_status = ?
+               ORDER BY COALESCE(m.published_at, '') DESC, m.id DESC
+               LIMIT 200`,
+            )
+            .bind(userId, status)
+            .all<MentionWithSourceRow>();
+
+    if (mentionRows.length === 0) {
       return [];
     }
 
-    const [sources, titlesRes, seasonsRes, availRes] = await Promise.all([
-      this.listSources(),
-      this.db
-        .prepare(
-          `SELECT DISTINCT t.*
-           FROM source_mentions m
-           JOIN titles t ON t.id = m.title_id
-           WHERE m.review_status = ?`,
-        )
-        .bind(status)
-        .all<TitleRecord>(),
-      this.db
-        .prepare(
-          `SELECT DISTINCT s.*
-           FROM source_mentions m
-           JOIN seasons s ON s.title_id = m.title_id
-           WHERE m.review_status = ?
-           ORDER BY s.title_id ASC, s.season_number DESC`,
-        )
-        .bind(status)
-        .all<SeasonRecord>(),
-      this.db
-        .prepare(
-          `SELECT DISTINCT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
-           FROM source_mentions m
-           JOIN availability a ON a.title_id = m.title_id AND a.region = 'US'
-           JOIN providers p ON p.id = a.provider_id
-           WHERE m.review_status = ?`,
-        )
-        .bind(status)
-        .all<AvailabilityWithProvider & { provider_is_addon_int: number }>(),
-    ]);
+    const titleIds = [...new Set(mentionRows.map((m) => m.title_id))];
 
-    const sourceMap = new Map(sources.map((s) => [s.id, s]));
-    const titleMap = new Map(titlesRes.results.map((t) => [t.id, t]));
+    const batchStmts: D1PreparedStatement[] = [];
+    for (const chunk of chunkArray(titleIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      batchStmts.push(
+        this.db.prepare(`SELECT * FROM titles WHERE id IN (${placeholders})`).bind(...chunk),
+      );
+    }
+    const seasonsOffset = batchStmts.length;
+    for (const chunk of chunkArray(titleIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      batchStmts.push(
+        this.db
+          .prepare(
+            `SELECT * FROM seasons WHERE title_id IN (${placeholders}) ORDER BY title_id ASC, season_number DESC`,
+          )
+          .bind(...chunk),
+      );
+    }
+    const availOffset = batchStmts.length;
+    for (const chunk of chunkArray(titleIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      batchStmts.push(
+        this.db
+          .prepare(
+            `SELECT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int, p.logo_path AS provider_logo_path
+             FROM availability a
+             JOIN providers p ON p.id = a.provider_id
+             WHERE a.title_id IN (${placeholders}) AND a.region = 'US'`,
+          )
+          .bind(...chunk),
+      );
+    }
 
-    const seasonById = new Map<string, SeasonRecord>();
-    const latestSeasonByTitleId = new Map<string, SeasonRecord>();
-    for (const s of seasonsRes.results) {
-      seasonById.set(s.id, s);
-      if (!latestSeasonByTitleId.has(s.title_id)) {
-        latestSeasonByTitleId.set(s.title_id, s);
+    const batchResults = await this.db.batch(batchStmts);
+
+    const titleMap = new Map<string, TitleRecord>();
+    for (let i = 0; i < seasonsOffset; i++) {
+      const res = batchResults[i] as D1Result<TitleRecord> | undefined;
+      for (const t of res?.results ?? []) {
+        titleMap.set(t.id, t);
       }
     }
 
-    const missingSeasonIds = mentions
+    const seasonById = new Map<string, SeasonRecord>();
+    const latestSeasonByTitleId = new Map<string, SeasonRecord>();
+    for (let i = seasonsOffset; i < availOffset; i++) {
+      const res = batchResults[i] as D1Result<SeasonRecord> | undefined;
+      for (const s of res?.results ?? []) {
+        seasonById.set(s.id, s);
+        if (!latestSeasonByTitleId.has(s.title_id)) {
+          latestSeasonByTitleId.set(s.title_id, s);
+        }
+      }
+    }
+
+    const missingSeasonIds = mentionRows
       .map((m) => m.season_id)
       .filter((id): id is string => id !== null && !seasonById.has(id));
     if (missingSeasonIds.length > 0) {
@@ -1451,24 +1917,52 @@ export class Repository {
     }
 
     const availByKey = new Map<string, AvailabilityWithProvider[]>();
-    for (const row of availRes.results) {
-      const key = `${row.title_id}|${row.season_id ?? ''}`;
-      let list = availByKey.get(key);
-      if (!list) {
-        list = [];
-        availByKey.set(key, list);
+    for (let i = availOffset; i < batchResults.length; i++) {
+      const res = batchResults[i] as
+        | D1Result<AvailabilityWithProvider & { provider_is_addon_int: number }>
+        | undefined;
+      for (const row of res?.results ?? []) {
+        const key = `${row.title_id}|${row.season_id ?? ''}`;
+        let list = availByKey.get(key);
+        if (!list) {
+          list = [];
+          availByKey.set(key, list);
+        }
+        list.push({
+          ...row,
+          provider_is_addon: row.provider_is_addon_int === 1,
+        });
       }
-      list.push({
-        ...row,
-        provider_is_addon: row.provider_is_addon_int === 1,
-      });
     }
 
     const rows: InboxJoinedRow[] = [];
-    for (const mention of mentions) {
-      const source = sourceMap.get(mention.source_id);
-      const title = titleMap.get(mention.title_id);
-      if (!source || !title) continue;
+    for (const row of mentionRows) {
+      const title = titleMap.get(row.title_id);
+      if (!title) continue;
+      const mention: SourceMentionRecord = {
+        id: row.id,
+        source_id: row.source_id,
+        title_id: row.title_id,
+        season_id: row.season_id,
+        item_guid: row.item_guid,
+        item_url: row.item_url,
+        item_title: row.item_title,
+        short_attribution: row.short_attribution,
+        published_at: row.published_at,
+        review_status: status,
+      };
+      const source: SourceRecord = {
+        id: row.source_id,
+        name: row.s_name,
+        feed_url: row.s_feed_url,
+        source_type: row.s_source_type,
+        trust_weight: row.s_trust_weight,
+        etag: row.s_etag,
+        enabled: row.s_enabled,
+        last_polled_at: row.s_last_polled_at,
+        next_check_at: row.s_next_check_at,
+        consecutive_failures: row.s_consecutive_failures,
+      };
       const season =
         mention.season_id !== null
           ? (seasonById.get(mention.season_id) ?? null)
@@ -1482,15 +1976,16 @@ export class Repository {
     return rows;
   }
 
-  // --- Watchlist View Preferences ---
+  // --- Watchlist View Preferences (Per-User) ---
 
-  async getWatchlistViewPreferences(): Promise<WatchlistViewPreferences> {
+  async getWatchlistViewPreferences(userId: string): Promise<WatchlistViewPreferences> {
     const row = await this.db
       .prepare(
         `SELECT group_by, sort_by, provider_filter, include_addons
          FROM watchlist_view_preferences
-         WHERE id = 1`,
+         WHERE user_id = ?`,
       )
+      .bind(userId)
       .first<{
         group_by: GroupByOption;
         sort_by: SortOption;
@@ -1511,15 +2006,16 @@ export class Repository {
   }
 
   async saveWatchlistViewPreferences(
+    userId: string,
     prefs: WatchlistViewPreferences,
     nowIso: string,
   ): Promise<WatchlistViewPreferences> {
     await this.db
       .prepare(
         `INSERT INTO watchlist_view_preferences (
-           id, group_by, sort_by, provider_filter, include_addons, include_inactive, updated_at
-         ) VALUES (1, ?, ?, ?, ?, 0, ?)
-         ON CONFLICT(id) DO UPDATE SET
+           user_id, group_by, sort_by, provider_filter, include_addons, include_inactive, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
            group_by = excluded.group_by,
            sort_by = excluded.sort_by,
            provider_filter = excluded.provider_filter,
@@ -1528,6 +2024,7 @@ export class Repository {
            updated_at = excluded.updated_at`,
       )
       .bind(
+        userId,
         prefs.groupBy,
         prefs.sort,
         prefs.providerFilter,
@@ -1539,11 +2036,12 @@ export class Repository {
     return { ...prefs };
   }
 
-  // --- Watchlist Share ---
+  // --- Watchlist Share (Per-User) ---
 
-  async getWatchlistShare(): Promise<WatchlistShareInfo | null> {
+  async getWatchlistShare(userId: string): Promise<WatchlistShareInfo | null> {
     const row = await this.db
-      .prepare('SELECT share_token, created_at FROM watchlist_shares WHERE id = 1')
+      .prepare('SELECT share_token, created_at FROM watchlist_shares WHERE user_id = ?')
+      .bind(userId)
       .first<{ share_token: string; created_at: string }>();
 
     if (!row) return null;
@@ -1554,125 +2052,228 @@ export class Repository {
     };
   }
 
+  async getWatchlistShareByToken(token: string): Promise<WatchlistShareLookup | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT ws.user_id, ws.share_token, ws.created_at, u.display_name
+         FROM watchlist_shares ws
+         JOIN users u ON u.id = ws.user_id
+         WHERE ws.share_token = ?`,
+      )
+      .bind(token)
+      .first<{
+        user_id: string;
+        share_token: string;
+        created_at: string;
+        display_name: string;
+      }>();
+
+    if (!row) return null;
+    return {
+      userId: row.user_id,
+      ownerDisplayName: row.display_name,
+      token: row.share_token,
+      sharePath: `/share/${row.share_token}`,
+      createdAt: row.created_at,
+    };
+  }
+
   async getOrCreateWatchlistShare(
+    userId: string,
     candidateToken: string,
     nowIso: string,
   ): Promise<WatchlistShareInfo> {
     await this.db
       .prepare(
-        `INSERT OR IGNORE INTO watchlist_shares (id, share_token, created_at)
-         VALUES (1, ?, ?)`,
+        `INSERT OR IGNORE INTO watchlist_shares (user_id, share_token, created_at)
+         VALUES (?, ?, ?)`,
       )
-      .bind(candidateToken, nowIso)
+      .bind(userId, candidateToken, nowIso)
       .run();
 
-    const saved = await this.getWatchlistShare();
+    const saved = await this.getWatchlistShare(userId);
     if (!saved) {
       throw new Error('Failed to create or load watchlist share token');
     }
     return saved;
   }
 
-  // --- Taste Preferences & Scoring Context ---
+  async rotateWatchlistShare(
+    userId: string,
+    newToken: string,
+    nowIso: string,
+  ): Promise<WatchlistShareInfo> {
+    await this.db
+      .prepare(
+        `INSERT INTO watchlist_shares (user_id, share_token, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           share_token = excluded.share_token,
+           created_at = excluded.created_at`,
+      )
+      .bind(userId, newToken, nowIso)
+      .run();
 
-  async listPreferences(): Promise<TastePreferenceRecord[]> {
+    const saved = await this.getWatchlistShare(userId);
+    if (!saved) {
+      throw new Error('Failed to rotate watchlist share token');
+    }
+    return saved;
+  }
+
+  async deleteWatchlistShare(userId: string): Promise<boolean> {
+    const res = await this.db
+      .prepare('DELETE FROM watchlist_shares WHERE user_id = ?')
+      .bind(userId)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  // --- Taste Preferences & Scoring Context (Per-User) ---
+
+  async listPreferences(userId: string): Promise<TastePreferenceRecord[]> {
     const { results } = await this.db
-      .prepare('SELECT * FROM taste_preferences ORDER BY created_at DESC')
+      .prepare('SELECT * FROM taste_preferences WHERE user_id = ? ORDER BY created_at DESC')
+      .bind(userId)
       .all<TastePreferenceRecord>();
     return results;
   }
 
-  async listSeedPreferenceTitles(): Promise<Map<string, TitleRecord>> {
+  async listSeedPreferenceTitles(userId: string): Promise<Map<string, TitleRecord>> {
     const { results } = await this.db
       .prepare(
         `SELECT t.*
-         FROM titles t
-         JOIN taste_preferences tp ON tp.value = t.id
-         WHERE tp.pref_type = 'seed_title'`,
+         FROM taste_preferences tp
+         JOIN titles t ON t.id = tp.value
+         WHERE tp.user_id = ? AND tp.pref_type = 'seed_title'`,
       )
+      .bind(userId)
       .all<TitleRecord>();
     return new Map(results.map((t) => [t.id, t]));
   }
 
   async addPreference(
+    userId: string,
     prefType: PrefType,
     value: string,
     nowIso: string,
   ): Promise<TastePreferenceRecord> {
     const existing = await this.db
-      .prepare('SELECT * FROM taste_preferences WHERE pref_type = ? AND value = ?')
-      .bind(prefType, value)
+      .prepare('SELECT * FROM taste_preferences WHERE user_id = ? AND pref_type = ? AND value = ?')
+      .bind(userId, prefType, value)
       .first<TastePreferenceRecord>();
     if (existing) return existing;
 
     const id = crypto.randomUUID();
     await this.db
       .prepare(
-        'INSERT INTO taste_preferences (id, pref_type, value, created_at) VALUES (?, ?, ?, ?)',
+        'INSERT INTO taste_preferences (id, user_id, pref_type, value, created_at) VALUES (?, ?, ?, ?, ?)',
       )
-      .bind(id, prefType, value, nowIso)
+      .bind(id, userId, prefType, value, nowIso)
       .run();
 
     return (await this.db
-      .prepare('SELECT * FROM taste_preferences WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT * FROM taste_preferences WHERE id = ? AND user_id = ?')
+      .bind(id, userId)
       .first<TastePreferenceRecord>())!;
   }
 
-  async deletePreference(id: string): Promise<boolean> {
+  async deletePreference(userId: string, id: string): Promise<boolean> {
     const res = await this.db
-      .prepare('DELETE FROM taste_preferences WHERE id = ?')
-      .bind(id)
+      .prepare('DELETE FROM taste_preferences WHERE id = ? AND user_id = ?')
+      .bind(id, userId)
       .run();
     return (res.meta.changes ?? 0) > 0;
   }
 
-  async getScoringContext(): Promise<{
+  async getScoringContext(
+    userId: string,
+    targetTitleIds?: readonly string[],
+  ): Promise<{
     positiveGenres: Set<string>;
     explicitAvoidGenres: Set<string>;
     dismissedGenreCounts: Map<string, number>;
     sourceTrustByTitleId: Map<string, { sourceName: string; trustWeight: number }>;
   }> {
-    const [prefs, seedTitleRowsRes, highRatedRes, dismissedRowsRes, trustRowsRes] =
+    const trustQueryPromise = (async (): Promise<TitleSourceTrustRow[]> => {
+      if (targetTitleIds !== undefined) {
+        const uniqueIds = [...new Set(targetTitleIds)];
+        if (uniqueIds.length === 0) return [];
+        const stmts: D1PreparedStatement[] = [];
+        for (const chunk of chunkArray(uniqueIds, 85)) {
+          const placeholders = chunk.map(() => '?').join(', ');
+          stmts.push(
+            this.db
+              .prepare(
+                `SELECT m.title_id, us.name AS source_name, us.trust_weight
+                 FROM source_mentions m
+                 JOIN user_sources us ON us.user_id = ? AND us.source_id = m.source_id AND us.enabled = 1
+                 LEFT JOIN user_mention_decisions d ON d.user_id = ? AND d.mention_id = m.id
+                 WHERE m.title_id IN (${placeholders})
+                   AND (d.review_status IS NULL OR d.review_status = 'approved')`,
+              )
+              .bind(userId, userId, ...chunk),
+          );
+        }
+        const batches = await this.db.batch<TitleSourceTrustRow>(stmts);
+        const rows: TitleSourceTrustRow[] = [];
+        for (const b of batches) {
+          for (const r of b.results) rows.push(r);
+        }
+        return rows;
+      }
+
+      const { results } = await this.db
+        .prepare(
+          `SELECT m.title_id, us.name AS source_name, us.trust_weight
+           FROM user_sources us
+           CROSS JOIN source_mentions m ON m.source_id = us.source_id
+           LEFT JOIN user_mention_decisions d ON d.user_id = us.user_id AND d.mention_id = m.id
+           WHERE us.user_id = ? AND us.enabled = 1
+             AND (d.review_status IS NULL OR d.review_status = 'approved')`,
+        )
+        .bind(userId)
+        .all<TitleSourceTrustRow>();
+      return results;
+    })();
+
+    const [prefs, seedTitleRowsRes, highRatedRes, dismissedRowsRes, trustRows] =
       await Promise.all([
-        this.listPreferences(),
+        this.listPreferences(userId),
         this.db
           .prepare(
             `SELECT t.genres_json
              FROM taste_preferences tp
              JOIN titles t ON t.id = tp.value
-             WHERE tp.pref_type = 'seed_title'`,
+             WHERE tp.user_id = ? AND tp.pref_type = 'seed_title'`,
           )
+          .bind(userId)
           .all<{ genres_json: string }>(),
         this.db
           .prepare(
             `SELECT t.genres_json
              FROM watchlist_items w
              JOIN titles t ON t.id = w.title_id
-             WHERE w.user_rating >= 4`,
+             WHERE w.user_id = ? AND w.user_rating >= 4`,
           )
+          .bind(userId)
           .all<{ genres_json: string }>(),
         this.db
           .prepare(
             `SELECT t.genres_json
              FROM watchlist_items w
              JOIN titles t ON t.id = w.title_id
-             WHERE w.state = 'dismissed'
+             WHERE w.user_id = ? AND w.state = 'dismissed'
              UNION ALL
              SELECT t.genres_json
-             FROM source_mentions m
+             FROM user_mention_decisions d
+             JOIN source_mentions m ON m.id = d.mention_id
              JOIN titles t ON t.id = m.title_id
-             WHERE m.review_status = 'dismissed'`,
+             WHERE d.user_id = ? AND d.review_status = 'dismissed'`,
           )
+          .bind(userId, userId)
           .all<{ genres_json: string }>(),
-        this.db
-          .prepare(
-            `SELECT m.title_id, s.name AS source_name, s.trust_weight
-             FROM source_mentions m
-             JOIN sources s ON s.id = m.source_id
-             WHERE s.enabled = 1 AND m.review_status IN ('pending', 'approved')`,
-          )
-          .all<TitleSourceTrustRow>(),
+        trustQueryPromise,
       ]);
 
     const positiveGenres = new Set<string>();
@@ -1706,7 +2307,7 @@ export class Repository {
     }
 
     const sourceTrustByTitleId = new Map<string, { sourceName: string; trustWeight: number }>();
-    for (const row of trustRowsRes.results) {
+    for (const row of trustRows) {
       const cur = sourceTrustByTitleId.get(row.title_id);
       if (!cur || row.trust_weight > cur.trustWeight) {
         sourceTrustByTitleId.set(row.title_id, {

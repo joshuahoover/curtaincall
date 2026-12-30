@@ -225,6 +225,7 @@ interface SharedWatchlistViewProps {
 }
 
 export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
+  const [ownerDisplayName, setOwnerDisplayName] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<SharedWatchlistItemView[]>([]);
   const [watched, setWatched] = useState<SharedWatchlistItemView[]>([]);
   const [activeView, setActiveView] = useState<WatchlistViewMode>(getInitialSharedView);
@@ -242,15 +243,16 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
 
   useEffect(() => {
     const prevTitle = document.title;
+    const prefix = ownerDisplayName ? `${ownerDisplayName}’s` : 'Shared';
     document.title =
       activeView === 'watched'
-        ? 'Shared Watched — CurtainCall'
-        : 'Shared Watchlist — CurtainCall';
+        ? `${prefix} Watched — CurtainCall`
+        : `${prefix} Watchlist — CurtainCall`;
 
     return () => {
       document.title = prevTitle;
     };
-  }, [activeView]);
+  }, [activeView, ownerDisplayName]);
 
   useEffect(() => {
     const meta = document.createElement('meta');
@@ -269,6 +271,7 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
     setNotFound(false);
     try {
       const data = await api.getSharedWatchlist(token);
+      setOwnerDisplayName(data.ownerDisplayName?.trim() || null);
       setWatchlist(data.watchlist);
       setWatched(data.watched);
       setUpdatedAt(data.updatedAt);
@@ -371,7 +374,9 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
           <div className="brand shared-brand">
             <BrandMark />
             <h1 className="brand-name">CurtainCall</h1>
-            <span className="brand-tag">Shared Lists</span>
+            <span className="brand-tag">
+              {ownerDisplayName ? `${ownerDisplayName}’s Lists` : 'Shared Lists'}
+            </span>
           </div>
           {!loading && !notFound && !error && (
             <div className="shared-header-meta">

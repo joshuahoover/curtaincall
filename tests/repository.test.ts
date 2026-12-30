@@ -2,23 +2,32 @@ import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Repository } from '../src/db/repository';
 
+const OWNER_ID = 'owner-legacy';
+
 async function clearMutableTables() {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_mention_decisions'),
+    env.DB.prepare('DELETE FROM user_sources'),
     env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_order'),
     env.DB.prepare('DELETE FROM watchlist_items'),
+    env.DB.prepare('DELETE FROM watchlist_view_preferences'),
+    env.DB.prepare('DELETE FROM watchlist_shares'),
     env.DB.prepare('DELETE FROM availability'),
     env.DB.prepare('DELETE FROM seasons'),
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM preferred_providers'),
+    env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
   ]);
 }
 
 describe('Default Seeded Sources (Miniflare D1)', () => {
-  it('seeds all 9 default podcast and web_page sources from migrations', async () => {
+  it('seeds all 9 default podcast and web_page sources from migrations and subscribes owner-legacy', async () => {
     const repo = new Repository(env.DB);
-    const sources = await repo.listSources();
+    const sources = await repo.listSharedSources();
     expect(sources).toHaveLength(9);
 
     const byUrl = new Map(sources.map((s) => [s.feed_url, s]));
@@ -32,6 +41,9 @@ describe('Default Seeded Sources (Miniflare D1)', () => {
     expect(byUrl.get('https://www.metacritic.com/browse/tv/all/all/all-time/new/')?.source_type).toBe('web_page');
     expect(byUrl.get('https://www.rottentomatoes.com/browse/tv_series_browse/sort:newest')?.source_type).toBe('web_page');
     expect(sources.every((s) => s.enabled === 1)).toBe(true);
+
+    const ownerSources = await repo.listUserSources(OWNER_ID);
+    expect(ownerSources).toHaveLength(9);
   });
 });
 
@@ -167,7 +179,7 @@ describe('Repository (Miniflare D1)', () => {
     expect(hulu?.miss_count).toBe(0);
   });
 
-  it('enforces ON DELETE CASCADE when deleting a source and reactivates dismissed watchlist items', async () => {
+  it('enforces ON DELETE CASCADE when deleting a shared source and reactivates dismissed watchlist items', async () => {
     const repo = new Repository(env.DB);
     const title = await repo.upsertTitle({
       mediaType: 'movie',
@@ -182,16 +194,18 @@ describe('Repository (Miniflare D1)', () => {
       nowIso: '2026-12-26T00:00:00Z',
     });
 
-    const source = await repo.createSource({
+    const sub = await repo.subscribeUserToSource(OWNER_ID, {
       name: 'Test Feed',
       feedUrl: 'https://feeds.example.com/test.xml',
       sourceType: 'podcast',
       trustWeight: 12,
       nowIso: '2026-12-26T00:00:00Z',
     });
+    expect(sub.status).toBe('created');
+    if (sub.status !== 'created') return;
 
     await repo.insertSourceMentionIfNew({
-      sourceId: source.id,
+      sourceId: sub.source.id,
       titleId: title.id,
       seasonId: null,
       itemGuid: 'g1',
@@ -201,23 +215,23 @@ describe('Repository (Miniflare D1)', () => {
       publishedAt: '2026-12-26T00:00:00Z',
     });
 
-    expect((await repo.listInboxJoined('pending')).length).toBe(1);
-    await repo.deleteSource(source.id);
-    expect((await repo.listInboxJoined('pending')).length).toBe(0);
+    expect((await repo.listInboxJoined(OWNER_ID, 'pending')).length).toBe(1);
+    await repo.deleteSharedSource(sub.source.id);
+    expect((await repo.listInboxJoined(OWNER_ID, 'pending')).length).toBe(0);
 
     // Dismissed -> Queued reactivation
-    const added = await repo.addOrReactivateWatchlistItem({
+    const added = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: 'initial',
       nowIso: '2026-12-26T00:00:00Z',
     });
     expect(added.status).toBe('created');
-    await repo.updateWatchlistItem(added.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, added.item.id, {
       state: 'dismissed',
       nowIso: '2026-12-26T01:00:00Z',
     });
-    const reactivated = await repo.addOrReactivateWatchlistItem({
+    const reactivated = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: 're-added',
@@ -227,11 +241,11 @@ describe('Repository (Miniflare D1)', () => {
     expect(reactivated.item.state).toBe('queued');
 
     // Dropped -> Queued reactivation
-    await repo.updateWatchlistItem(added.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, added.item.id, {
       state: 'dropped',
       nowIso: '2026-12-26T03:00:00Z',
     });
-    const reactivatedFromDropped = await repo.addOrReactivateWatchlistItem({
+    const reactivatedFromDropped = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: 'back again',
@@ -242,11 +256,11 @@ describe('Repository (Miniflare D1)', () => {
     expect(reactivatedFromDropped.item.notes).toBe('back again');
 
     // Completed -> Conflict (visible in Watched view, not silently overwritten)
-    await repo.updateWatchlistItem(added.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, added.item.id, {
       state: 'completed',
       nowIso: '2026-12-26T05:00:00Z',
     });
-    const completedConflict = await repo.addOrReactivateWatchlistItem({
+    const completedConflict = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: null,
@@ -289,18 +303,18 @@ describe('Repository (Miniflare D1)', () => {
       '2026-12-26T00:00:00Z',
     );
 
-    const added = await repo.addOrReactivateWatchlistItem({
+    const added = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: null,
       nowIso: '2026-12-26T00:00:00Z',
     });
-    await repo.updateWatchlistItem(added.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, added.item.id, {
       providerOverrideId: provider.id,
       nowIso: '2026-12-26T01:00:00Z',
     });
 
-    const rows = await repo.listWatchlistJoined('active');
+    const rows = await repo.listWatchlistJoined(OWNER_ID, 'active');
     const row = rows.find((r) => r.title.id === title.id);
     expect(row?.providerOverrideLogoPath).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
     expect(row?.availability[0]?.provider_logo_path).toBe('/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg');
@@ -308,24 +322,29 @@ describe('Repository (Miniflare D1)', () => {
 
   it('saves, deduplicates, and returns preferred providers in exact priority order', async () => {
     const repo = new Repository(env.DB);
-    expect(await repo.listPreferredProviderIds()).toEqual([]);
+    expect(await repo.listPreferredProviderIds(OWNER_ID)).toEqual([]);
 
     const saved = await repo.savePreferredProviders(
+      OWNER_ID,
       ['apple_tv_plus', 'netflix', 'apple_tv_plus', 'hulu'],
       '2026-12-26T00:00:00Z',
     );
     expect(saved).toEqual(['apple_tv_plus', 'netflix', 'hulu']);
-    expect(await repo.listPreferredProviderIds()).toEqual(['apple_tv_plus', 'netflix', 'hulu']);
+    expect(await repo.listPreferredProviderIds(OWNER_ID)).toEqual([
+      'apple_tv_plus',
+      'netflix',
+      'hulu',
+    ]);
 
-    const records = await repo.listPreferredProviders();
+    const records = await repo.listPreferredProviders(OWNER_ID);
     expect(records.map((p) => p.canonical_name)).toEqual(['Apple TV+', 'Netflix', 'Hulu']);
 
     expect(await repo.findMissingProviderId(['netflix', 'nonexistent'])).toBe('nonexistent');
     expect(await repo.findMissingProviderId(['netflix', 'hulu'])).toBeNull();
 
     // Reordering replaces the previous list
-    await repo.savePreferredProviders(['hulu', 'max'], '2026-12-26T01:00:00Z');
-    expect(await repo.listPreferredProviderIds()).toEqual(['hulu', 'max']);
+    await repo.savePreferredProviders(OWNER_ID, ['hulu', 'max'], '2026-12-26T01:00:00Z');
+    expect(await repo.listPreferredProviderIds(OWNER_ID)).toEqual(['hulu', 'max']);
   });
 
   it('applies initial providerOverrideId on create and preserves existing assignment on reactivate', async () => {
@@ -343,7 +362,7 @@ describe('Repository (Miniflare D1)', () => {
       nowIso: '2026-12-26T00:00:00Z',
     });
 
-    const created = await repo.addOrReactivateWatchlistItem({
+    const created = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: null,
@@ -352,12 +371,12 @@ describe('Repository (Miniflare D1)', () => {
     });
     expect(created.item.provider_override_id).toBe('netflix');
 
-    await repo.updateWatchlistItem(created.item.id, {
+    await repo.updateWatchlistItem(OWNER_ID, created.item.id, {
       state: 'dismissed',
       nowIso: '2026-12-26T01:00:00Z',
     });
 
-    const reactivated = await repo.addOrReactivateWatchlistItem({
+    const reactivated = await repo.addOrReactivateWatchlistItem(OWNER_ID, {
       titleId: title.id,
       seasonId: null,
       notes: null,
@@ -366,6 +385,116 @@ describe('Repository (Miniflare D1)', () => {
     });
     expect(reactivated.status).toBe('reactivated');
     expect(reactivated.item.provider_override_id).toBe('netflix');
+  });
+
+  it('isolates watchlists, shared sources, inbox decisions, and preferences across users', async () => {
+    const repo = new Repository(env.DB);
+    const nowIso = '2026-12-26T00:00:00Z';
+
+    const alice = await repo.createUser({
+      email: 'alice@example.com',
+      displayName: 'Alice',
+      passwordHash: null,
+      role: 'member',
+      nowIso,
+    });
+    const bob = await repo.createUser({
+      email: 'bob@example.com',
+      displayName: 'Bob',
+      passwordHash: null,
+      role: 'member',
+      nowIso,
+    });
+
+    const title = await repo.upsertTitle({
+      mediaType: 'movie',
+      tmdbId: 7777,
+      name: 'Shared Catalog Movie',
+      releaseYear: 2026,
+      releaseDate: '2026-08-01',
+      overviewShort: null,
+      genres: ['Drama'],
+      voteAverage: 8.1,
+      voteCount: 400,
+      nowIso,
+    });
+
+    // Both users can add the same shared title independently
+    const aliceWl = await repo.addOrReactivateWatchlistItem(alice.id, {
+      titleId: title.id,
+      seasonId: null,
+      notes: 'Alice note',
+      nowIso,
+    });
+    const bobWl = await repo.addOrReactivateWatchlistItem(bob.id, {
+      titleId: title.id,
+      seasonId: null,
+      notes: 'Bob note',
+      nowIso,
+    });
+    expect(aliceWl.status).toBe('created');
+    expect(bobWl.status).toBe('created');
+
+    // Bob cannot update or delete Alice's watchlist item
+    expect(
+      await repo.updateWatchlistItem(bob.id, aliceWl.item.id, { state: 'completed', nowIso }),
+    ).toBeNull();
+    expect(await repo.deleteWatchlistItem(bob.id, aliceWl.item.id)).toBe(false);
+
+    // Subscribing to the same feed URL shares one `sources` row and deduplicates mentions
+    const aliceSub = await repo.subscribeUserToSource(alice.id, {
+      name: 'Alice Feed Name',
+      feedUrl: 'https://feeds.example.com/shared.xml',
+      sourceType: 'podcast',
+      trustWeight: 18,
+      nowIso,
+    });
+    const bobSub = await repo.subscribeUserToSource(bob.id, {
+      name: 'Bob Feed Name',
+      feedUrl: 'https://feeds.example.com/shared.xml',
+      sourceType: 'podcast',
+      trustWeight: 6,
+      nowIso,
+    });
+    expect(aliceSub.status).toBe('created');
+    expect(bobSub.status).toBe('created');
+    if (aliceSub.status !== 'created' || bobSub.status !== 'created') return;
+    expect(aliceSub.source.id).toBe(bobSub.source.id);
+    expect((await repo.listSharedSources()).filter((s) => s.feed_url === 'https://feeds.example.com/shared.xml')).toHaveLength(1);
+
+    // One ingested mention shows up in both users' pending inboxes with their own trust weights
+    await repo.insertSourceMentionIfNew({
+      sourceId: aliceSub.source.id,
+      titleId: title.id,
+      seasonId: null,
+      itemGuid: 'shared-ep-1',
+      itemUrl: 'https://feeds.example.com/ep1',
+      itemTitle: 'Shared Ep 1',
+      shortAttribution: 'Praised movie',
+      publishedAt: nowIso,
+    });
+
+    const alicePending = await repo.listInboxJoined(alice.id, 'pending');
+    const bobPending = await repo.listInboxJoined(bob.id, 'pending');
+    expect(alicePending).toHaveLength(1);
+    expect(bobPending).toHaveLength(1);
+    expect(alicePending[0]?.source.name).toBe('Alice Feed Name');
+    expect(alicePending[0]?.source.trust_weight).toBe(18);
+    expect(bobPending[0]?.source.name).toBe('Bob Feed Name');
+    expect(bobPending[0]?.source.trust_weight).toBe(6);
+
+    // Alice dismissing the mention leaves it pending for Bob
+    await repo.setUserMentionDecision(alice.id, alicePending[0]!.mention.id, 'dismissed', nowIso);
+    expect(await repo.listInboxJoined(alice.id, 'pending')).toHaveLength(0);
+    expect(await repo.listInboxJoined(alice.id, 'dismissed')).toHaveLength(1);
+    expect(await repo.listInboxJoined(bob.id, 'pending')).toHaveLength(1);
+
+    // Unsubscribing Alice leaves the shared feed enabled while Bob still follows it;
+    // unsubscribing Bob pauses the orphaned custom feed from polling
+    await repo.unsubscribeUserFromSource(alice.id, aliceSub.source.id);
+    expect((await repo.getSharedSourceById(aliceSub.source.id))?.enabled).toBe(1);
+    await repo.unsubscribeUserFromSource(bob.id, bobSub.source.id);
+    expect((await repo.getSharedSourceById(aliceSub.source.id))?.enabled).toBe(0);
   });
 
   it('validates and saves global watchlist order with more than 100 items', async () => {
@@ -389,24 +518,24 @@ describe('Repository (Miniflare D1)', () => {
         ).bind(titleId, 900000 + i, `Bulk Title ${i}`, nowIso, nowIso, nowIso, nowIso),
         env.DB.prepare(
           `INSERT INTO watchlist_items (
-             id, title_id, season_id, state, notes, added_at, updated_at
-           ) VALUES (?, ?, NULL, 'queued', NULL, ?, ?)`,
-        ).bind(wlId, titleId, nowIso, nowIso),
+             id, user_id, title_id, season_id, state, notes, added_at, updated_at
+           ) VALUES (?, ?, ?, NULL, 'queued', NULL, ?, ?)`,
+        ).bind(wlId, OWNER_ID, titleId, nowIso, nowIso),
       );
     }
     await env.DB.batch(stmts);
 
-    expect(await repo.findMissingWatchlistItemId(ids)).toBeNull();
-    expect(await repo.findMissingWatchlistItemId([...ids, 'w-bulk-missing'])).toBe(
+    expect(await repo.findMissingWatchlistItemId(OWNER_ID, ids)).toBeNull();
+    expect(await repo.findMissingWatchlistItemId(OWNER_ID, [...ids, 'w-bulk-missing'])).toBe(
       'w-bulk-missing',
     );
 
     // Move item #11 to position #1
     const reordered = [ids[10]!, ...ids.slice(0, 10), ...ids.slice(11)];
-    const saved = await repo.saveWatchlistOrder(reordered, nowIso);
+    const saved = await repo.saveWatchlistOrder(OWNER_ID, reordered, nowIso);
     expect(saved).toEqual(reordered);
 
-    const orderMap = await repo.getWatchlistOrder();
+    const orderMap = await repo.getWatchlistOrder(OWNER_ID);
     expect(orderMap.get(ids[10]!)).toBe(0);
     expect(orderMap.get(ids[0]!)).toBe(1);
     expect(orderMap.get(ids[count - 1]!)).toBe(count - 1);
@@ -415,12 +544,12 @@ describe('Repository (Miniflare D1)', () => {
     const swapIso = '2026-12-27T01:00:00Z';
     const swapped = [...reordered];
     [swapped[0], swapped[1]] = [swapped[1]!, swapped[0]!];
-    await repo.saveWatchlistOrder(swapped, swapIso);
+    await repo.saveWatchlistOrder(OWNER_ID, swapped, swapIso);
 
     const { results: updatedRows } = await env.DB.prepare(
-      'SELECT watchlist_item_id, position, updated_at FROM watchlist_order WHERE updated_at = ?',
+      'SELECT watchlist_item_id, position, updated_at FROM watchlist_order WHERE user_id = ? AND updated_at = ?',
     )
-      .bind(swapIso)
+      .bind(OWNER_ID, swapIso)
       .all<{ watchlist_item_id: string; position: number; updated_at: string }>();
     expect(updatedRows).toHaveLength(2);
     expect(updatedRows.map((r) => r.watchlist_item_id).sort()).toEqual(
@@ -429,16 +558,16 @@ describe('Repository (Miniflare D1)', () => {
 
     // Saving the exact same order again should be a no-op (zero rows written)
     const noopIso = '2026-12-27T02:00:00Z';
-    await repo.saveWatchlistOrder(swapped, noopIso);
+    await repo.saveWatchlistOrder(OWNER_ID, swapped, noopIso);
     const { results: noopRows } = await env.DB.prepare(
-      'SELECT watchlist_item_id FROM watchlist_order WHERE updated_at = ?',
+      'SELECT watchlist_item_id FROM watchlist_order WHERE user_id = ? AND updated_at = ?',
     )
-      .bind(noopIso)
+      .bind(OWNER_ID, noopIso)
       .all<{ watchlist_item_id: string }>();
     expect(noopRows).toHaveLength(0);
   });
 
-  it('uses targeted indexes on hot watchlist, inbox, availability, and scoring queries', async () => {
+  it('uses targeted user-scoped indexes on hot watchlist, inbox, availability, and scoring queries', async () => {
     const explain = async (sql: string): Promise<string> => {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{
         detail: string;
@@ -465,57 +594,59 @@ describe('Repository (Miniflare D1)', () => {
     const watchlistSeasons = await explain(
       `SELECT s.*
        FROM watchlist_items w
-       JOIN seasons s ON s.title_id = w.title_id
-       WHERE w.state IN ('queued', 'watching')
+       CROSS JOIN seasons s ON s.title_id = w.title_id
+       WHERE w.user_id = 'owner-legacy' AND w.state IN ('queued', 'watching')
        ORDER BY s.title_id ASC, s.season_number DESC`,
     );
-    expect(watchlistSeasons).toContain('idx_watchlist_items_state_added');
+    expect(watchlistSeasons).toContain('idx_watchlist_items_user_state_added');
     expect(watchlistSeasons).not.toContain('SCAN w');
 
     const watchlistAvail = await explain(
       `SELECT a.*
        FROM watchlist_items w
-       JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
-       WHERE w.state IN ('queued', 'watching')`,
+       CROSS JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
+       WHERE w.user_id = 'owner-legacy' AND w.state IN ('queued', 'watching')`,
     );
-    expect(watchlistAvail).toContain('idx_watchlist_items_state_added');
+    expect(watchlistAvail).toContain('idx_watchlist_items_user_state_added');
     expect(watchlistAvail).toContain('idx_availability_title_season_region');
 
-    const inboxAvail = await explain(
-      `SELECT DISTINCT a.*, p.canonical_name AS provider_name, p.is_addon AS provider_is_addon_int
-       FROM source_mentions m
-       JOIN availability a ON a.title_id = m.title_id AND a.region = 'US'
-       JOIN providers p ON p.id = a.provider_id
-       WHERE m.review_status = 'pending'`,
+    const inboxPending = await explain(
+      `SELECT m.id
+       FROM user_sources us
+       CROSS JOIN source_mentions m ON m.source_id = us.source_id
+       JOIN sources s ON s.id = us.source_id
+       LEFT JOIN user_mention_decisions d ON d.user_id = us.user_id AND d.mention_id = m.id
+       WHERE us.user_id = 'owner-legacy' AND us.enabled = 1 AND d.mention_id IS NULL`,
     );
-    expect(inboxAvail).toContain('idx_mentions_status_pub');
-    expect(inboxAvail).toContain('idx_availability_title_season_region');
+    expect(inboxPending).toContain('idx_user_sources_user_enabled');
+    expect(inboxPending).toContain('idx_source_mentions_source_pub');
+    expect(inboxPending).not.toContain('SCAN m');
 
     const highRated = await explain(
       `SELECT t.genres_json
        FROM watchlist_items w
        JOIN titles t ON t.id = w.title_id
-       WHERE w.user_rating >= 4`,
+       WHERE w.user_id = 'owner-legacy' AND w.user_rating >= 4`,
     );
-    expect(highRated).toContain('idx_watchlist_items_high_rating');
+    expect(highRated).toContain('idx_watchlist_items_user_high_rating');
 
     const watchedSeasons = await explain(
       `SELECT s.*
        FROM watchlist_items w
        CROSS JOIN seasons s ON s.title_id = w.title_id
-       WHERE w.state = 'completed'
+       WHERE w.user_id = 'owner-legacy' AND w.state = 'completed'
        ORDER BY s.title_id ASC, s.season_number DESC`,
     );
-    expect(watchedSeasons).toContain('idx_watchlist_items_state_added');
+    expect(watchedSeasons).toContain('idx_watchlist_items_user_state_added');
     expect(watchedSeasons).not.toContain('SCAN w');
 
     const visibleAvail = await explain(
       `SELECT a.*
        FROM watchlist_items w
        CROSS JOIN availability a ON a.title_id = w.title_id AND a.region = 'US'
-       WHERE w.state IN ('queued', 'watching', 'completed')`,
+       WHERE w.user_id = 'owner-legacy' AND w.state IN ('queued', 'watching', 'completed')`,
     );
-    expect(visibleAvail).toContain('idx_watchlist_items_state_added');
+    expect(visibleAvail).toContain('idx_watchlist_items_user_state_added');
     expect(visibleAvail).toContain('idx_availability_title_season_region');
     expect(visibleAvail).not.toContain('SCAN w');
 
@@ -523,9 +654,9 @@ describe('Repository (Miniflare D1)', () => {
       `SELECT t.genres_json
        FROM watchlist_items w
        JOIN titles t ON t.id = w.title_id
-       WHERE w.state = 'dismissed'`,
+       WHERE w.user_id = 'owner-legacy' AND w.state = 'dismissed'`,
     );
-    expect(dismissed).toContain('idx_watchlist_items_state_added');
+    expect(dismissed).toContain('idx_watchlist_items_user_state_added');
   });
 });
 

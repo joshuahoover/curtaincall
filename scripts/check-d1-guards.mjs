@@ -19,9 +19,11 @@ const SRC_DIR = path.join(ROOT_DIR, 'src');
 const MIGRATIONS_DIR = path.join(ROOT_DIR, 'migrations');
 
 const CASCADE_PARENT_TABLES = new Set([
+  'users',
   'titles',
   'seasons',
   'sources',
+  'source_mentions',
   'providers',
   'watchlist_items',
 ]);

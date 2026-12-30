@@ -1,13 +1,21 @@
 import { FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
-import type { SearchResult, SourceRecord, SourceType } from '../domain/types';
+import type { AuthUser, SearchResult, SourceRecord, SourceType } from '../domain/types';
 import { api, PreferencesResponse, ProviderDto } from './api';
 import { useTitleSearch } from './useTitleSearch';
 
 interface SettingsViewProps {
+  user: AuthUser;
+  onUserUpdated: (user: AuthUser) => void;
+  onSignOut: () => void;
   onPreferencesChanged: () => void;
 }
 
-export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
+export function SettingsView({
+  user,
+  onUserUpdated,
+  onSignOut,
+  onPreferencesChanged,
+}: SettingsViewProps) {
   const [prefs, setPrefs] = useState<PreferencesResponse | null>(null);
   const [sources, setSources] = useState<SourceRecord[]>([]);
   const [providers, setProviders] = useState<ProviderDto[]>([]);
@@ -19,6 +27,19 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
   const [error, setError] = useState<string | null>(null);
   const seedSearchInputId = useId();
   const preferredServiceSelectId = useId();
+
+  // Account settings state
+  const [displayNameInput, setDisplayNameInput] = useState(user.displayName);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayNameInput(user.displayName);
+  }, [user.displayName]);
 
   const {
     query: seedQuery,
@@ -214,6 +235,45 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
     }
   };
 
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = displayNameInput.trim();
+    if (!trimmed) return;
+    setAccountError(null);
+    setAccountMessage(null);
+    setSavingProfile(true);
+    try {
+      const res = await api.updateProfile(trimmed);
+      onUserUpdated(res.user);
+      setAccountMessage('Display name updated.');
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Failed to update display name');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleSavePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setAccountError(null);
+    setAccountMessage(null);
+    setSavingPassword(true);
+    try {
+      const res = await api.updatePassword({
+        current_password: user.hasPassword ? currentPassword : undefined,
+        new_password: newPassword,
+      });
+      onUserUpdated(res.user);
+      setCurrentPassword('');
+      setNewPassword('');
+      setAccountMessage(user.hasPassword ? 'Password updated.' : 'Password set.');
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Failed to update password');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   if (loading) {
     return <p className="card-meta">Loading settings…</p>;
   }
@@ -229,6 +289,114 @@ export function SettingsView({ onPreferencesChanged }: SettingsViewProps) {
           {error ?? seedError}
         </div>
       )}
+
+      <div className="panel">
+        <div className="account-panel-header">
+          <div>
+            <h2>Account</h2>
+            <p className="card-meta" style={{ marginTop: 0 }}>
+              Signed in as <strong>{user.email}</strong>
+              {user.role === 'admin' && (
+                <>
+                  {' '}
+                  <span className="badge badge-info">Admin</span>
+                </>
+              )}
+            </p>
+          </div>
+          <button type="button" className="btn" onClick={onSignOut}>
+            Sign out
+          </button>
+        </div>
+
+        {accountError && (
+          <div className="status-banner error" role="alert">
+            {accountError}
+          </div>
+        )}
+        {accountMessage && (
+          <div className="status-banner info" role="status">
+            {accountMessage}
+          </div>
+        )}
+
+        <form className="account-form-section" onSubmit={(e) => void handleSaveProfile(e)}>
+          <div className="form-row">
+            <label htmlFor="settings-display-name" className="account-inline-label">
+              Display name
+            </label>
+            <input
+              id="settings-display-name"
+              name="name"
+              type="text"
+              autoComplete="name"
+              maxLength={60}
+              required
+              value={displayNameInput}
+              onChange={(e) => setDisplayNameInput(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={savingProfile || displayNameInput.trim() === user.displayName}
+            >
+              {savingProfile ? 'Saving…' : 'Save Name'}
+            </button>
+          </div>
+        </form>
+
+        <form className="account-form-section" onSubmit={(e) => void handleSavePassword(e)}>
+          <h3 className="account-subheading">
+            {user.hasPassword ? 'Change password' : 'Set a password'}
+          </h3>
+          {!user.hasPassword && (
+            <p className="card-meta" style={{ marginTop: 0 }}>
+              Set a password so you can sign in directly from any device.
+            </p>
+          )}
+          <div className="form-row">
+            {user.hasPassword && (
+              <>
+                <label htmlFor="settings-current-password" className="visually-hidden">
+                  Current password
+                </label>
+                <input
+                  id="settings-current-password"
+                  name="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Current password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                />
+              </>
+            )}
+            <label htmlFor="settings-new-password" className="visually-hidden">
+              New password
+            </label>
+            <input
+              id="settings-new-password"
+              name="new-password"
+              type="password"
+              autoComplete="new-password"
+              placeholder="New password (8+ characters)"
+              minLength={8}
+              maxLength={128}
+              required
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+              {savingPassword
+                ? 'Saving…'
+                : user.hasPassword
+                  ? 'Update Password'
+                  : 'Set Password'}
+            </button>
+          </div>
+        </form>
+      </div>
 
       <div className="panel">
         <h2>Preferred Streaming Services</h2>
