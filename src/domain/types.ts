@@ -38,13 +38,25 @@ export type PrefType = 'seed_title' | 'genre_like' | 'genre_avoid';
 
 export type SourceType = 'podcast' | 'newsletter' | 'critic_rss' | 'web_page';
 
+export type UserRole = 'admin' | 'member';
+
 export type ApiErrorCode =
   | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
   | 'VALIDATION_ERROR'
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'UPSTREAM_ERROR'
   | 'INTERNAL_ERROR';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  hasPassword: boolean;
+  createdAt: string;
+}
 
 export type WatchlistViewMode = 'watchlist' | 'watched';
 export type GroupByOption = 'none' | 'service' | 'end_date';
@@ -108,7 +120,7 @@ export const TMDB_GENRES = [
 export type TmdbGenre = (typeof TMDB_GENRES)[number];
 
 export const MISS_REMOVAL_THRESHOLD = 3;
-export const MAX_SUBREQUESTS_PER_RUN = 25;
+export const MAX_SUBREQUESTS_PER_RUN = 60;
 
 // --- Database Record Models ---
 
@@ -200,8 +212,28 @@ export interface SourceMentionRecord {
   review_status: ReviewStatus;
 }
 
+export interface UserRecord {
+  id: string;
+  email: string;
+  display_name: string;
+  password_hash: string | null;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  user_id: string;
+  token_hash: string;
+  expires_at: string;
+  created_at: string;
+  last_seen_at: string;
+}
+
 export interface WatchlistItemRecord {
   id: string;
+  user_id: string;
   title_id: string;
   season_id: string | null;
   state: WatchlistState;
@@ -214,6 +246,7 @@ export interface WatchlistItemRecord {
 
 export interface TastePreferenceRecord {
   id: string;
+  user_id: string;
   pref_type: PrefType;
   value: string;
   created_at: string;
@@ -309,6 +342,7 @@ export interface SharedWatchlistItemView {
 }
 
 export interface SharedWatchlistResponse {
+  ownerDisplayName: string;
   watchlist: SharedWatchlistItemView[];
   watched: SharedWatchlistItemView[];
   updatedAt: string;

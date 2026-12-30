@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   GroupByOption,
   InboxItem,
   MediaType,
@@ -44,6 +45,17 @@ export interface RefreshStatsResponse {
   subrequestsUsed: number;
 }
 
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has('Content-Type')) {
@@ -59,12 +71,60 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const msg =
       typeof data.error === 'string' ? data.error : `Request failed (HTTP ${res.status})`;
-    throw new Error(msg);
+    const code = typeof data.code === 'string' ? data.code : undefined;
+    throw new ApiRequestError(msg, res.status, code);
   }
   return data as T;
 }
 
 export const api = {
+  // --- Auth & Account ---
+
+  getCurrentUser(): Promise<{ user: AuthUser | null }> {
+    return requestJson('/api/auth/me');
+  },
+
+  signup(body: {
+    email: string;
+    password: string;
+    display_name?: string;
+  }): Promise<{ user: AuthUser }> {
+    return requestJson('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  login(body: { email: string; password: string }): Promise<{ user: AuthUser }> {
+    return requestJson('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  logout(): Promise<void> {
+    return requestJson('/api/auth/logout', { method: 'POST' });
+  },
+
+  updateProfile(displayName: string): Promise<{ user: AuthUser }> {
+    return requestJson('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  },
+
+  updatePassword(body: {
+    current_password?: string;
+    new_password: string;
+  }): Promise<{ user: AuthUser }> {
+    return requestJson('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  // --- Providers & Watchlist ---
+
   getProviders(): Promise<{ providers: ProviderDto[] }> {
     return requestJson('/api/providers');
   },
@@ -158,9 +218,16 @@ export const api = {
     });
   },
 
-  getOrCreateWatchlistShare(): Promise<WatchlistShareInfo> {
+  getOrCreateWatchlistShare(options?: { rotate?: boolean }): Promise<WatchlistShareInfo> {
     return requestJson('/api/watchlist/share', {
       method: 'POST',
+      body: options?.rotate ? JSON.stringify({ rotate: true }) : undefined,
+    });
+  },
+
+  revokeWatchlistShare(): Promise<void> {
+    return requestJson('/api/watchlist/share', {
+      method: 'DELETE',
     });
   },
 

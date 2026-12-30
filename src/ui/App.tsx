@@ -1,5 +1,7 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { MAX_SUBREQUESTS_PER_RUN, type AuthUser } from '../domain/types';
 import { api, type ProviderDto } from './api';
+import { AuthView } from './AuthView';
 import { WatchlistView } from './WatchlistView';
 import { InboxView } from './InboxView';
 import { SettingsView } from './SettingsView';
@@ -34,6 +36,8 @@ function getSharedTokenFromPath(): string | null {
 
 export function App() {
   const sharedToken = getSharedTokenFromPath();
+  const [authLoading, setAuthLoading] = useState(!sharedToken);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [tab, setTab] = useState<Tab>(getInitialTabFromSearch);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -51,6 +55,52 @@ export function App() {
     enabled: !sharedToken,
     onReconnect: bumpRefresh,
   });
+
+  useEffect(() => {
+    if (sharedToken) return;
+    let active = true;
+    void api
+      .getCurrentUser()
+      .then((res) => {
+        if (!active) return;
+        setUser(res.user);
+      })
+      .catch(() => {
+        if (!active) return;
+        setUser(null);
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sharedToken]);
+
+  const handleAuthenticated = useCallback((authenticatedUser: AuthUser) => {
+    setUser(authenticatedUser);
+    setAuthLoading(false);
+    setBanner(null);
+    setCachedProviders([]);
+    setCachedProvidersSignal(null);
+    setRefreshSignal((n) => n + 1);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session state even if network request fails
+    }
+    setUser(null);
+    setTab('watchlist');
+    setBanner(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setQuickAddOpen(false);
+    setCachedProviders([]);
+    setCachedProvidersSignal(null);
+  }, []);
 
   const navMenuId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
@@ -115,7 +165,7 @@ export function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (sharedToken) return;
+    if (sharedToken || !user) return;
     const header = headerRef.current;
     const menu = navMenuRef.current;
     if (!header || !menu) return;
@@ -147,10 +197,34 @@ export function App() {
       menu.removeEventListener('toggle', onToggle);
       observer?.disconnect();
     };
-  }, [sharedToken, syncHeaderLayout]);
+  }, [sharedToken, user, syncHeaderLayout]);
 
   if (sharedToken) {
     return <SharedWatchlistView token={sharedToken} />;
+  }
+
+  if (authLoading) {
+    return (
+      <div className="app-frame">
+        <header className="site-header shared-header">
+          <div className="site-header-inner">
+            <div className="brand shared-brand">
+              <BrandMark />
+              <h1 className="brand-name">CurtainCall</h1>
+            </div>
+          </div>
+        </header>
+        <div className="app-shell">
+          <main className="main-content">
+            <p className="card-meta">Loading CurtainCall…</p>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthView onAuthenticated={handleAuthenticated} />;
   }
 
   const closeNavPopover = () => {
@@ -206,7 +280,7 @@ export function App() {
     try {
       const stats = await api.triggerRefresh();
       setBanner(
-        `Refreshed ${stats.mediaRefreshed} media items, polled ${stats.feedsPolled} feeds, found ${stats.mentionsCreated} new mentions (${stats.subrequestsUsed}/25 subrequests).`,
+        `Refreshed ${stats.mediaRefreshed} media items, polled ${stats.feedsPolled} feeds, found ${stats.mentionsCreated} new mentions (${stats.subrequestsUsed}/${MAX_SUBREQUESTS_PER_RUN} subrequests).`,
       );
       bumpRefresh();
     } catch (err) {
@@ -328,29 +402,31 @@ export function App() {
                   <path d="M12 5v14M5 12h14" />
                 </svg>
               </button>
-              <button
-                type="button"
-                className={`top-icon-btn${refreshing ? ' is-spinning' : ''}`}
-                disabled={refreshing}
-                aria-label="Refresh Now"
-                title={refreshing ? 'Refreshing…' : 'Refresh Now'}
-                onClick={() => void handleManualRefresh()}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="18"
-                  height="18"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+              {user.role === 'admin' && (
+                <button
+                  type="button"
+                  className={`top-icon-btn${refreshing ? ' is-spinning' : ''}`}
+                  disabled={refreshing}
+                  aria-label="Refresh Now"
+                  title={refreshing ? 'Refreshing…' : 'Refresh Now'}
+                  onClick={() => void handleManualRefresh()}
                 >
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <path d="M21 3v6h-6" />
-                </svg>
-              </button>
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="18"
+                    height="18"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <path d="M21 3v6h-6" />
+                  </svg>
+                </button>
+              )}
               <button
                 type="button"
                 className={`top-icon-btn${isListTab && (searchOpen || searchQuery) ? ' is-active' : ''}`}
@@ -436,7 +512,7 @@ export function App() {
 
           {(tab === 'watchlist' || tab === 'watched') && (
             <WatchlistView
-              key={tab}
+              key={`${user.id}-${tab}`}
               mode={tab}
               refreshSignal={refreshSignal}
               onOpenQuickAdd={() => setQuickAddOpen(true)}
@@ -456,7 +532,14 @@ export function App() {
             <InboxView refreshSignal={refreshSignal} onApproved={bumpRefresh} />
           )}
 
-          {tab === 'settings' && <SettingsView onPreferencesChanged={bumpRefresh} />}
+          {tab === 'settings' && (
+            <SettingsView
+              user={user}
+              onUserUpdated={setUser}
+              onSignOut={() => void handleSignOut()}
+              onPreferencesChanged={bumpRefresh}
+            />
+          )}
         </main>
 
         <QuickAddModal
@@ -475,4 +558,3 @@ export function App() {
     </div>
   );
 }
-

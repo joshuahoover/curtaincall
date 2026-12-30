@@ -19,17 +19,25 @@ import {
   seedScaledDataset,
 } from './helpers/d1-guard';
 
+const OWNER_ID = 'owner-legacy';
+
 async function clearMutableTables() {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_mention_decisions'),
+    env.DB.prepare('DELETE FROM user_sources'),
     env.DB.prepare('DELETE FROM source_mentions'),
+    env.DB.prepare('DELETE FROM watchlist_order'),
     env.DB.prepare('DELETE FROM watchlist_items'),
+    env.DB.prepare('DELETE FROM watchlist_view_preferences'),
+    env.DB.prepare('DELETE FROM watchlist_shares'),
     env.DB.prepare('DELETE FROM availability'),
     env.DB.prepare('DELETE FROM seasons'),
     env.DB.prepare('DELETE FROM titles'),
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM preferred_providers'),
-    env.DB.prepare('DELETE FROM watchlist_shares'),
+    env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
   ]);
 }
 
@@ -40,6 +48,7 @@ function makeTestEnv(db: D1Database): Env {
     CF_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
     CF_ACCESS_AUD: 'aud-123',
     ALLOW_LOCAL_DEV_AUTH: 'false',
+    OWNER_EMAIL: 'j@joshuahoover.com',
   };
 }
 
@@ -55,17 +64,29 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
   });
 
   const app = createApp({
-    jwtVerifier: async (token) => token === 'valid-jwt',
+    jwtVerifier: async (token) =>
+      token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
     now: () => new Date('2026-12-27T12:00:00Z'),
   });
 
-  it('enforces indexed query plans and read/write budgets across hot API routes at scale', async () => {
+  it('enforces indexed query plans and read/write budgets across hot API routes at scale with multiple users', async () => {
     const seeded = await seedScaledDataset(env.DB, {
+      userId: OWNER_ID,
       activeWatchlistCount: 110,
       inactiveWatchlistCount: 60,
       unlistedHistoricalTitles: 130,
       pendingMentions: 25,
       dismissedMentions: 120,
+      providersPerTitle: 4,
+    });
+    // Seed a second tenant with 110 active items to verify zero cross-tenant scans
+    await seedScaledDataset(env.DB, {
+      userId: 'other-tenant',
+      activeWatchlistCount: 110,
+      inactiveWatchlistCount: 40,
+      unlistedHistoricalTitles: 0,
+      pendingMentions: 0,
+      dismissedMentions: 50,
       providersPerTitle: 4,
     });
 
@@ -86,10 +107,10 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(wlAudit.checkedCount).toBeGreaterThanOrEqual(8);
     expect(wlAudit.violations, formatMetricsDiagnostic('GET /api/watchlist', wlMetrics)).toEqual([]);
     expect(
-      checkBudgetFailures('GET /api/watchlist (110 active / 300 total titles)', wlMetrics, {
-        maxRoundTrips: 10,
-        maxStatements: 10,
-        maxRowsRead: 2400,
+      checkBudgetFailures('GET /api/watchlist (110 active / 300 total titles, 2 tenants)', wlMetrics, {
+        maxRoundTrips: 12,
+        maxStatements: 14,
+        maxRowsRead: 2500,
         maxRowsWritten: 0,
       }),
       formatMetricsDiagnostic('GET /api/watchlist', wlMetrics),
@@ -110,9 +131,9 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(watchedAudit.violations, formatMetricsDiagnostic('GET /api/watchlist?view=watched', watchedMetrics)).toEqual([]);
     expect(
       checkBudgetFailures('GET /api/watchlist?view=watched (30 watched / 300 total titles)', watchedMetrics, {
-        maxRoundTrips: 10,
-        maxStatements: 10,
-        maxRowsRead: 1200,
+        maxRoundTrips: 12,
+        maxStatements: 12,
+        maxRowsRead: 1300,
         maxRowsWritten: 0,
       }),
       formatMetricsDiagnostic('GET /api/watchlist?view=watched', watchedMetrics),
@@ -133,14 +154,14 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(
       checkBudgetFailures('GET /api/inbox?status=pending', inboxMetrics, {
         maxRoundTrips: 10,
-        maxStatements: 10,
-        maxRowsRead: 1200,
+        maxStatements: 12,
+        maxRowsRead: 1400,
         maxRowsWritten: 0,
       }),
       formatMetricsDiagnostic('GET /api/inbox', inboxMetrics),
     ).toEqual([]);
 
-    // 3. GET /api/shared/watchlist/:token (indexed lookup of queued/watching/completed; never scans dropped/dismissed or titles/seasons/availability)
+    // 3. GET /api/shared/watchlist/:token (indexed lookup of owner's queued/watching/completed only)
     const shareCreate = await app.fetch(
       new Request('https://app.example.com/api/watchlist/share', {
         method: 'POST',
@@ -165,9 +186,9 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     ).toEqual([]);
     expect(
       checkBudgetFailures('GET /api/shared/watchlist/:token', sharedMetrics, {
-        maxRoundTrips: 11,
-        maxStatements: 11,
-        maxRowsRead: 3200,
+        maxRoundTrips: 12,
+        maxStatements: 14,
+        maxRowsRead: 3400,
         maxRowsWritten: 0,
       }),
       formatMetricsDiagnostic('GET /api/shared/watchlist/:token', sharedMetrics),
@@ -189,9 +210,9 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(patchAudit.violations).toEqual([]);
     expect(
       checkBudgetFailures('PATCH /api/watchlist/:id', patchMetrics, {
-        maxRoundTrips: 4,
-        maxStatements: 4,
-        maxRowsRead: 15,
+        maxRoundTrips: 5,
+        maxStatements: 5,
+        maxRowsRead: 20,
         maxRowsWritten: 10,
       }),
       formatMetricsDiagnostic('PATCH /api/watchlist/:id', patchMetrics),
@@ -211,8 +232,8 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(prefAudit.violations).toEqual([]);
     expect(
       checkBudgetFailures('GET /api/preferences', prefMetrics, {
-        maxRoundTrips: 2,
-        maxStatements: 2,
+        maxRoundTrips: 3,
+        maxStatements: 3,
         maxRowsRead: 50,
         maxRowsWritten: 0,
       }),
@@ -355,8 +376,8 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(swapAudit.violations).toEqual([]);
     expect(
       checkBudgetFailures('PUT /api/watchlist/order (2-item swap of 120)', swapMetrics, {
-        maxRoundTrips: 3,
-        maxStatements: 5,
+        maxRoundTrips: 4,
+        maxStatements: 6,
         maxRowsWritten: 8,
         maxBoundParams: D1_SAFE_PARAM_CHUNK_SIZE,
       }),
@@ -376,11 +397,11 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     expect(noopOrderRes.status).toBe(200);
     const noopOrderMetrics = guard.getMetrics();
     expect(noopOrderMetrics.rowsWritten).toBe(0);
-    expect(noopOrderMetrics.roundTrips).toBeLessThanOrEqual(2);
+    expect(noopOrderMetrics.roundTrips).toBeLessThanOrEqual(3);
 
     // 3. Preferred providers: initial save, 1-item diff swap, and no-op save
     const prefIds = ['netflix', 'hulu', 'max', 'apple_tv_plus', 'disney_plus', 'prime_video'];
-    await repo.savePreferredProviders(prefIds, '2026-12-27T12:00:00Z');
+    await repo.savePreferredProviders(OWNER_ID, prefIds, '2026-12-27T12:00:00Z');
 
     guard.resetMetrics();
     const swappedPrefs = ['hulu', 'netflix', 'max', 'apple_tv_plus', 'disney_plus', 'prime_video'];
@@ -396,7 +417,7 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
     const prefSwapMetrics = guard.getMetrics();
     expect(
       checkBudgetFailures('PUT /api/preferred-providers (2-item swap)', prefSwapMetrics, {
-        maxRoundTrips: 3,
+        maxRoundTrips: 4,
         maxRowsWritten: 8,
       }),
       formatMetricsDiagnostic('PUT /api/preferred-providers swap', prefSwapMetrics),

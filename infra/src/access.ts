@@ -8,6 +8,7 @@ import {
 
 export interface AccessResources {
   allowOwnerPolicy: cloudflare.ZeroTrustAccessPolicy;
+  bypassPublicAppPolicy: cloudflare.ZeroTrustAccessPolicy;
   bypassPublicSharePolicy: cloudflare.ZeroTrustAccessPolicy;
   bypassPwaAssetsPolicy: cloudflare.ZeroTrustAccessPolicy;
   mainApp: cloudflare.ZeroTrustAccessApplication;
@@ -36,8 +37,9 @@ function buildPublicDestinations(
  * applications across all production hostnames (`curtaincall.joshuahoover.com`,
  * `curtaincall.jhoover.workers.dev`, `curtaincall.us`, `www.curtaincall.us`).
  *
- * All policies are defined as standalone reusable `ZeroTrustAccessPolicy`
- * resources referenced by ID, per Cloudflare provider v5/v6 best practices.
+ * CurtainCall uses app-level multi-user session authentication with public sign-up,
+ * so the main Access application uses a public bypass policy (updated in-place while
+ * keeping `protect: true` on the existing Access app resource).
  */
 export function createAccessResources(
   cfg: InfraConfig,
@@ -54,6 +56,20 @@ export function createAccessResources(
           email: {
             email: cfg.ownerEmail,
           },
+        },
+      ],
+    },
+  );
+
+  const bypassPublicAppPolicy = new cloudflare.ZeroTrustAccessPolicy(
+    'curtaincall-policy-bypass-public-app',
+    {
+      accountId: cfg.accountId,
+      name: 'Bypass for public multi-user app',
+      decision: 'bypass',
+      includes: [
+        {
+          everyone: {},
         },
       ],
     },
@@ -99,14 +115,14 @@ export function createAccessResources(
       destinations: buildPublicDestinations(cfg.accessHostnames),
       allowedIdps: [oneTimePinIdpId],
       appLauncherVisible: true,
-      autoRedirectToIdentity: true,
+      autoRedirectToIdentity: false,
       sessionDuration: '24h',
       enableBindingCookie: false,
       httpOnlyCookieAttribute: true,
       optionsPreflightBypass: false,
       policies: [
         {
-          id: allowOwnerPolicy.id,
+          id: bypassPublicAppPolicy.id,
           precedence: 1,
         },
       ],
@@ -170,6 +186,7 @@ export function createAccessResources(
 
   return {
     allowOwnerPolicy,
+    bypassPublicAppPolicy,
     bypassPublicSharePolicy,
     bypassPwaAssetsPolicy,
     mainApp,

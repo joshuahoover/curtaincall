@@ -10,6 +10,7 @@ import { groupWatchlistItems, selectPreferredProviderId } from '../domain/groupi
 import {
   ApiErrorCode,
   ApiErrorEnvelope,
+  AuthUser,
   GroupByOption,
   InboxItem,
   MediaType,
@@ -36,7 +37,30 @@ import {
   hydrateAndSaveSeries,
   runScheduledRefresh,
 } from '../jobs/refresh';
-import { createAuthMiddleware, defaultJwtVerifier, JwtVerifier } from './auth';
+import {
+  AuthContextVariables,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  createAuthMiddleware,
+  createCsrfMiddleware,
+  DEFAULT_OWNER_EMAIL,
+  defaultJwtVerifier,
+  JwtVerifier,
+  parseSessionCookie,
+  resolveRequestUser,
+  SESSION_TTL_SECONDS,
+  toAuthUser,
+} from './auth';
+import {
+  deriveDefaultDisplayName,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  isValidEmail,
+  normalizeEmail,
+  validatePassword,
+  verifyPassword,
+} from './password';
 
 export interface AppDependencies {
   createTmdb?: (env: Env) => MetadataAdapter;
@@ -44,6 +68,9 @@ export interface AppDependencies {
   jwtVerifier?: JwtVerifier;
   now?: () => Date;
 }
+
+const MAX_SOURCES_PER_USER = 50;
+const MAX_DISPLAY_NAME_LENGTH = 60;
 
 const VALID_WATCHLIST_STATES = new Set<WatchlistState>([
   'queued',
@@ -208,13 +235,15 @@ function toSharedWatchlistItems(items: WatchlistItemView[]): SharedWatchlistItem
 
 type AppEnv = {
   Bindings: Env;
-  Variables: {
-    db: D1Database;
-  };
+  Variables: AuthContextVariables;
 };
 
 function getRepo(c: Context<AppEnv>): Repository {
   return new Repository(c.get('db'));
+}
+
+function getCurrentUser(c: Context<AppEnv>): AuthUser {
+  return c.get('user');
 }
 
 export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
@@ -223,6 +252,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     deps.createTmdb ? deps.createTmdb(env) : new TmdbAdapter(env.TMDB_READ_TOKEN);
   const getRss = () => (deps.createRss ? deps.createRss() : new RssSourceAdapter());
   const getNow = () => (deps.now ? deps.now() : new Date());
+  const jwtVerifier = deps.jwtVerifier ?? defaultJwtVerifier;
 
   // Request-scoped D1 performance instrumentation (zero extra queries; logs structured warning if budgets are breached)
   app.use('/api/*', async (c, next) => {
@@ -249,10 +279,152 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
   });
 
+  // CSRF protection on all mutating /api/* routes (including /api/auth/*)
+  app.use('/api/*', createCsrfMiddleware());
+
   // Unauthenticated health probe
   app.get('/health', (c) => c.json({ ok: true }));
 
-  // Unauthenticated read-only shared watchlist endpoint (token-gated)
+  // --- Public Auth Endpoints ---
+
+  // GET /api/auth/me (returns { user: AuthUser | null } without 401 console noise)
+  app.get('/api/auth/me', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const repo = getRepo(c);
+    const resolved = await resolveRequestUser(c, repo, {
+      verifier: jwtVerifier,
+      nowIso: getNow().toISOString(),
+    });
+    return c.json({ user: resolved?.user ?? null });
+  });
+
+  // POST /api/auth/signup
+  app.post('/api/auth/signup', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const rawEmail = typeof body.email === 'string' ? body.email : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const rawDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : '';
+
+    const email = normalizeEmail(rawEmail);
+    if (!isValidEmail(email)) {
+      return c.json(apiError('Please enter a valid email address', 'VALIDATION_ERROR'), 400);
+    }
+
+    const pwCheck = validatePassword(password);
+    if (!pwCheck.ok) {
+      return c.json(apiError(pwCheck.error, 'VALIDATION_ERROR'), 400);
+    }
+
+    if (rawDisplayName.length > MAX_DISPLAY_NAME_LENGTH) {
+      return c.json(
+        apiError(`Display name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer`, 'VALIDATION_ERROR'),
+        400,
+      );
+    }
+
+    const repo = getRepo(c);
+    const existing = await repo.getUserByEmail(email);
+    if (existing) {
+      return c.json(
+        apiError('An account with this email already exists', 'CONFLICT'),
+        409,
+      );
+    }
+
+    const now = getNow();
+    const nowIso = now.toISOString();
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
+    const ownerEmail = normalizeEmail(c.env.OWNER_EMAIL ?? DEFAULT_OWNER_EMAIL);
+    const displayName = rawDisplayName || deriveDefaultDisplayName(email);
+
+    const passwordHash = await hashPassword(password);
+    const userRecord = await repo.createUser({
+      email,
+      displayName,
+      passwordHash,
+      role: email === ownerEmail ? 'admin' : 'member',
+      nowIso,
+    });
+
+    await repo.seedDefaultSourcesForUser(userRecord.id, nowIso);
+
+    const rawToken = generateSessionToken();
+    const tokenHash = await hashSessionToken(rawToken);
+    await repo.createSession({
+      userId: userRecord.id,
+      tokenHash,
+      expiresAt,
+      nowIso,
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(rawToken, c.req.url));
+    return c.json({ user: toAuthUser(userRecord) }, 201);
+  });
+
+  // POST /api/auth/login
+  app.post('/api/auth/login', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const rawEmail = typeof body.email === 'string' ? body.email : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const email = normalizeEmail(rawEmail);
+
+    if (!isValidEmail(email) || password.length === 0) {
+      return c.json(apiError('Email and password are required', 'VALIDATION_ERROR'), 400);
+    }
+
+    const repo = getRepo(c);
+    const userRecord = await repo.getUserByEmail(email);
+    const valid = await verifyPassword(password, userRecord?.password_hash ?? null);
+    if (!userRecord || !valid) {
+      return c.json(apiError('Invalid email or password', 'UNAUTHORIZED'), 401);
+    }
+
+    const now = getNow();
+    const nowIso = now.toISOString();
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
+
+    const rawToken = generateSessionToken();
+    const tokenHash = await hashSessionToken(rawToken);
+    await repo.createSession({
+      userId: userRecord.id,
+      tokenHash,
+      expiresAt,
+      nowIso,
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(rawToken, c.req.url));
+    return c.json({ user: toAuthUser(userRecord) });
+  });
+
+  // POST /api/auth/logout
+  app.post('/api/auth/logout', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const rawToken = parseSessionCookie(c.req.header('Cookie'));
+    if (rawToken) {
+      const repo = getRepo(c);
+      const tokenHash = await hashSessionToken(rawToken);
+      await repo.deleteSessionByTokenHash(tokenHash);
+    }
+    c.header('Set-Cookie', buildClearSessionCookie(c.req.url));
+    return c.body(null, 204);
+  });
+
+  // --- Unauthenticated Read-Only Shared Watchlist Endpoint (Token-Gated) ---
+
   app.get('/api/shared/watchlist/:token', async (c) => {
     const token = c.req.param('token');
     c.header('Cache-Control', 'no-store');
@@ -263,18 +435,26 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const share = await repo.getWatchlistShare();
-    if (!share || share.token !== token) {
+    const share = await repo.getWatchlistShareByToken(token);
+    if (!share) {
       return c.json(apiError('Shared watchlist not found', 'NOT_FOUND'), 404);
     }
 
-    const [rows, scoringCtx, customOrder] = await Promise.all([
-      repo.listWatchlistJoined('visible'),
-      repo.getScoringContext(),
-      repo.getWatchlistOrder(),
+    const [rows, customOrder] = await Promise.all([
+      repo.listWatchlistJoined(share.userId, 'visible'),
+      repo.getWatchlistOrder(share.userId),
     ]);
 
-    const itemViews = mapWatchlistJoinedRows(rows, scoringCtx);
+    const itemViews =
+      rows.length > 0
+        ? mapWatchlistJoinedRows(
+            rows,
+            await repo.getScoringContext(
+              share.userId,
+              rows.map((r) => r.title.id),
+            ),
+          )
+        : [];
     const todayNy = getTodayNewYork(getNow());
 
     const activeViews = itemViews.filter(
@@ -310,6 +490,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const payload: SharedWatchlistResponse = {
+      ownerDisplayName: share.ownerDisplayName,
       watchlist: toSharedWatchlistItems(rankedWatchlist),
       watched: toSharedWatchlistItems(rankedWatched),
       updatedAt,
@@ -317,10 +498,80 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     return c.json(payload);
   });
 
-  // Auth + CSRF middleware on all other /api/* routes
-  app.use('/api/*', createAuthMiddleware(deps.jwtVerifier ?? defaultJwtVerifier));
+  // --- Authenticated API Middleware (All remaining /api/* routes) ---
+  app.use('/api/*', createAuthMiddleware({ verifier: jwtVerifier, now: getNow }));
 
-  // GET /api/providers
+  // PATCH /api/auth/profile
+  app.patch('/api/auth/profile', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const displayName = typeof body.display_name === 'string' ? body.display_name.trim() : '';
+    if (displayName.length === 0 || displayName.length > MAX_DISPLAY_NAME_LENGTH) {
+      return c.json(
+        apiError(
+          `Display name must be between 1 and ${MAX_DISPLAY_NAME_LENGTH} characters`,
+          'VALIDATION_ERROR',
+        ),
+        400,
+      );
+    }
+
+    const repo = getRepo(c);
+    const user = getCurrentUser(c);
+    const updated = await repo.updateUserProfile(user.id, displayName, getNow().toISOString());
+    if (!updated) {
+      return c.json(apiError('User not found', 'NOT_FOUND'), 404);
+    }
+    return c.json({ user: toAuthUser(updated) });
+  });
+
+  // POST /api/auth/password (set initial password or change existing password)
+  app.post('/api/auth/password', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+    }
+
+    const newPassword = typeof body.new_password === 'string' ? body.new_password : '';
+    const currentPassword = typeof body.current_password === 'string' ? body.current_password : '';
+    const pwCheck = validatePassword(newPassword);
+    if (!pwCheck.ok) {
+      return c.json(apiError(pwCheck.error, 'VALIDATION_ERROR'), 400);
+    }
+
+    const repo = getRepo(c);
+    const authUser = getCurrentUser(c);
+    const record = await repo.getUserById(authUser.id);
+    if (!record) {
+      return c.json(apiError('User not found', 'NOT_FOUND'), 404);
+    }
+
+    if (record.password_hash !== null) {
+      if (!currentPassword) {
+        return c.json(apiError('Current password is required', 'VALIDATION_ERROR'), 400);
+      }
+      const valid = await verifyPassword(currentPassword, record.password_hash);
+      if (!valid) {
+        return c.json(apiError('Current password is incorrect', 'UNAUTHORIZED'), 401);
+      }
+    }
+
+    const newHash = await hashPassword(newPassword);
+    await repo.updateUserPassword(record.id, newHash, getNow().toISOString());
+    await repo.deleteOtherUserSessions(record.id, c.get('sessionId'));
+
+    const refreshed = await repo.getUserById(record.id);
+    return c.json({ user: toAuthUser(refreshed!) });
+  });
+
+  // GET /api/providers (shared streaming provider catalog)
   app.get('/api/providers', async (c) => {
     const repo = getRepo(c);
     const providers = await repo.listProviders();
@@ -338,7 +589,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // GET /api/preferred-providers
   app.get('/api/preferred-providers', async (c) => {
     const repo = getRepo(c);
-    const preferred = await repo.listPreferredProviders();
+    const user = getCurrentUser(c);
+    const preferred = await repo.listPreferredProviders(user.id);
     return c.json({
       preferredProviders: preferred.map((p) => ({
         id: p.id,
@@ -376,7 +628,12 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       return c.json(apiError(`Unknown provider ID: ${missingId}`, 'VALIDATION_ERROR'), 400);
     }
 
-    const savedIds = await repo.savePreferredProviders(providerIds, getNow().toISOString());
+    const user = getCurrentUser(c);
+    const savedIds = await repo.savePreferredProviders(
+      user.id,
+      providerIds,
+      getNow().toISOString(),
+    );
     return c.json({ provider_ids: savedIds });
   });
 
@@ -407,13 +664,22 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     const includeRentBuy = parseBoolParam(c.req.query('includeRentBuy'), false);
 
     const repo = getRepo(c);
-    const [rows, scoringCtx, customOrder] = await Promise.all([
-      repo.listWatchlistJoined(view === 'watched' ? 'watched' : 'active'),
-      repo.getScoringContext(),
-      sort === 'custom' ? repo.getWatchlistOrder() : Promise.resolve(undefined),
+    const user = getCurrentUser(c);
+    const [rows, customOrder] = await Promise.all([
+      repo.listWatchlistJoined(user.id, view === 'watched' ? 'watched' : 'active'),
+      sort === 'custom' ? repo.getWatchlistOrder(user.id) : Promise.resolve(undefined),
     ]);
 
-    const itemViews = mapWatchlistJoinedRows(rows, scoringCtx);
+    const itemViews =
+      rows.length > 0
+        ? mapWatchlistJoinedRows(
+            rows,
+            await repo.getScoringContext(
+              user.id,
+              rows.map((r) => r.title.id),
+            ),
+          )
+        : [];
 
     const groups = groupWatchlistItems(itemViews, {
       groupBy,
@@ -549,6 +815,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
+    const user = getCurrentUser(c);
     const knownProviders = await repo.listProviders();
     const tmdb = getTmdb(c.env);
     const now = getNow();
@@ -582,12 +849,12 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const [preferredProviderIds, availability] = await Promise.all([
-      repo.listPreferredProviderIds(),
+      repo.listPreferredProviderIds(user.id),
       repo.listAvailabilityForTarget(titleId, seasonId),
     ]);
     const providerOverrideId = selectPreferredProviderId(availability, preferredProviderIds);
 
-    const result = await repo.addOrReactivateWatchlistItem({
+    const result = await repo.addOrReactivateWatchlistItem(user.id, {
       titleId,
       seasonId,
       notes,
@@ -627,7 +894,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
 
     const itemIds = body.item_ids.map((id) => (id as string).trim());
     const repo = getRepo(c);
-    const missingId = await repo.findMissingWatchlistItemId(itemIds);
+    const user = getCurrentUser(c);
+    const missingId = await repo.findMissingWatchlistItemId(user.id, itemIds);
     if (missingId !== null) {
       return c.json(
         apiError(`Unknown watchlist item ID: ${missingId}`, 'VALIDATION_ERROR'),
@@ -635,7 +903,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       );
     }
 
-    const savedIds = await repo.saveWatchlistOrder(itemIds, getNow().toISOString());
+    const savedIds = await repo.saveWatchlistOrder(user.id, itemIds, getNow().toISOString());
 
     return c.json({
       item_ids: savedIds,
@@ -645,7 +913,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // GET /api/watchlist/preferences
   app.get('/api/watchlist/preferences', async (c) => {
     const repo = getRepo(c);
-    const preferences = await repo.getWatchlistViewPreferences();
+    const user = getCurrentUser(c);
+    const preferences = await repo.getWatchlistViewPreferences(user.id);
     return c.json({ preferences });
   });
 
@@ -659,7 +928,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const current = await repo.getWatchlistViewPreferences();
+    const user = getCurrentUser(c);
+    const current = await repo.getWatchlistViewPreferences(user.id);
 
     let groupBy = current.groupBy;
     if (body.groupBy !== undefined) {
@@ -703,6 +973,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const preferences = await repo.saveWatchlistViewPreferences(
+      user.id,
       { groupBy, sort, providerFilter, includeAddons },
       getNow().toISOString(),
     );
@@ -710,14 +981,33 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     return c.json({ preferences });
   });
 
-  // POST /api/watchlist/share (idempotent: returns existing token or creates a new one)
+  // POST /api/watchlist/share (idempotent by default; pass { rotate: true } to regenerate token)
   app.post('/api/watchlist/share', async (c) => {
+    let rotate = false;
+    const contentLen = c.req.header('Content-Length');
+    if (contentLen !== undefined && contentLen !== '0') {
+      try {
+        const body = (await c.req.json()) as Record<string, unknown>;
+        rotate = body.rotate === true;
+      } catch {
+        return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);
+      }
+    }
+
     const repo = getRepo(c);
-    const share = await repo.getOrCreateWatchlistShare(
-      generateShareToken(),
-      getNow().toISOString(),
-    );
+    const user = getCurrentUser(c);
+    const share = rotate
+      ? await repo.rotateWatchlistShare(user.id, generateShareToken(), getNow().toISOString())
+      : await repo.getOrCreateWatchlistShare(user.id, generateShareToken(), getNow().toISOString());
     return c.json(share);
+  });
+
+  // DELETE /api/watchlist/share
+  app.delete('/api/watchlist/share', async (c) => {
+    const repo = getRepo(c);
+    const user = getCurrentUser(c);
+    await repo.deleteWatchlistShare(user.id);
+    return c.body(null, 204);
   });
 
   // PATCH /api/watchlist/:id
@@ -767,6 +1057,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
+    const user = getCurrentUser(c);
     let providerOverrideId: string | null | undefined;
     if (body.provider_override_id !== undefined) {
       if (body.provider_override_id === null || body.provider_override_id === '') {
@@ -782,7 +1073,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       }
     }
 
-    const updated = await repo.updateWatchlistItem(id, {
+    const updated = await repo.updateWatchlistItem(user.id, id, {
       state,
       userRating,
       notes,
@@ -798,7 +1089,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // DELETE /api/watchlist/:id
   app.delete('/api/watchlist/:id', async (c) => {
     const repo = getRepo(c);
-    const deleted = await repo.deleteWatchlistItem(c.req.param('id'));
+    const user = getCurrentUser(c);
+    const deleted = await repo.deleteWatchlistItem(user.id, c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Watchlist item not found', 'NOT_FOUND'), 404);
     }
@@ -813,10 +1105,16 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const [rows, scoringCtx] = await Promise.all([
-      repo.listInboxJoined(statusRaw as ReviewStatus),
-      repo.getScoringContext(),
-    ]);
+    const user = getCurrentUser(c);
+    const rows = await repo.listInboxJoined(user.id, statusRaw as ReviewStatus);
+    if (rows.length === 0) {
+      return c.json({ items: [] });
+    }
+
+    const scoringCtx = await repo.getScoringContext(
+      user.id,
+      rows.map((r) => r.title.id),
+    );
 
     const items: InboxItem[] = rows.map((row) => {
       const genres = parseGenresJson(row.title.genres_json);
@@ -896,7 +1194,9 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const updated = await repo.setSourceMentionStatus(id, decision);
+    const user = getCurrentUser(c);
+    const nowIso = getNow().toISOString();
+    const updated = await repo.setUserMentionDecision(user.id, id, decision, nowIso);
     if (!updated) {
       return c.json(apiError('Inbox mention not found', 'NOT_FOUND'), 404);
     }
@@ -907,26 +1207,27 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
         (await repo.getLatestSeasonForTitle(updated.title_id))?.id ??
         null;
       const [preferredProviderIds, availability] = await Promise.all([
-        repo.listPreferredProviderIds(),
+        repo.listPreferredProviderIds(user.id),
         repo.listAvailabilityForTarget(updated.title_id, seasonId),
       ]);
       const providerOverrideId = selectPreferredProviderId(availability, preferredProviderIds);
-      await repo.addOrReactivateWatchlistItem({
+      await repo.addOrReactivateWatchlistItem(user.id, {
         titleId: updated.title_id,
         seasonId,
         notes: null,
         providerOverrideId,
-        nowIso: getNow().toISOString(),
+        nowIso,
       });
     }
 
     return c.json({ mention: updated });
   });
 
-  // GET /api/sources
+  // GET /api/sources (user's subscriptions over shared ingestion sources)
   app.get('/api/sources', async (c) => {
     const repo = getRepo(c);
-    const sources = await repo.listSources();
+    const user = getCurrentUser(c);
+    const sources = await repo.listUserSources(user.id);
     return c.json({ sources });
   });
 
@@ -962,19 +1263,26 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const existing = await repo.getSourceByUrl(urlCheck.url.toString());
-    if (existing) {
-      return c.json(apiError('A source with this feed_url already exists', 'CONFLICT'), 409);
+    const user = getCurrentUser(c);
+    const count = await repo.countUserSources(user.id);
+    if (count >= MAX_SOURCES_PER_USER) {
+      return c.json(
+        apiError(`You can follow at most ${MAX_SOURCES_PER_USER} sources`, 'VALIDATION_ERROR'),
+        400,
+      );
     }
 
-    const source = await repo.createSource({
+    const res = await repo.subscribeUserToSource(user.id, {
       name,
       feedUrl: urlCheck.url.toString(),
       sourceType: sourceType as SourceType,
       trustWeight,
       nowIso: getNow().toISOString(),
     });
-    return c.json({ source }, 201);
+    if (res.status === 'conflict') {
+      return c.json(apiError('A source with this feed_url already exists', 'CONFLICT'), 409);
+    }
+    return c.json({ source: res.source }, 201);
   });
 
   // PATCH /api/sources/:id
@@ -1013,7 +1321,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
-    const source = await repo.updateSource(id, { name, trustWeight, enabled });
+    const user = getCurrentUser(c);
+    const source = await repo.updateUserSource(user.id, id, { name, trustWeight, enabled });
     if (!source) {
       return c.json(apiError('Source not found', 'NOT_FOUND'), 404);
     }
@@ -1023,7 +1332,8 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // DELETE /api/sources/:id
   app.delete('/api/sources/:id', async (c) => {
     const repo = getRepo(c);
-    const deleted = await repo.deleteSource(c.req.param('id'));
+    const user = getCurrentUser(c);
+    const deleted = await repo.unsubscribeUserFromSource(user.id, c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Source not found', 'NOT_FOUND'), 404);
     }
@@ -1033,9 +1343,10 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // GET /api/preferences
   app.get('/api/preferences', async (c) => {
     const repo = getRepo(c);
+    const user = getCurrentUser(c);
     const [prefs, seedTitleMap] = await Promise.all([
-      repo.listPreferences(),
-      repo.listSeedPreferenceTitles(),
+      repo.listPreferences(user.id),
+      repo.listSeedPreferenceTitles(user.id),
     ]);
 
     const seedTitles: Array<{
@@ -1090,6 +1401,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     }
 
     const repo = getRepo(c);
+    const user = getCurrentUser(c);
     const now = getNow();
     const nowIso = now.toISOString();
 
@@ -1101,7 +1413,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
           400,
         );
       }
-      const pref = await repo.addPreference(prefType, value, nowIso);
+      const pref = await repo.addPreference(user.id, prefType, value, nowIso);
       return c.json({ preference: pref }, 201);
     }
 
@@ -1158,22 +1470,27 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       return c.json(apiError('Failed to persist seed title', 'INTERNAL_ERROR'), 500);
     }
 
-    const pref = await repo.addPreference('seed_title', existingTitle.id, nowIso);
+    const pref = await repo.addPreference(user.id, 'seed_title', existingTitle.id, nowIso);
     return c.json({ preference: pref, title: existingTitle }, 201);
   });
 
   // DELETE /api/preferences/:id
   app.delete('/api/preferences/:id', async (c) => {
     const repo = getRepo(c);
-    const deleted = await repo.deletePreference(c.req.param('id'));
+    const user = getCurrentUser(c);
+    const deleted = await repo.deletePreference(user.id, c.req.param('id'));
     if (!deleted) {
       return c.json(apiError('Preference not found', 'NOT_FOUND'), 404);
     }
     return c.body(null, 204);
   });
 
-  // POST /api/admin/refresh
+  // POST /api/admin/refresh (admin-only global TMDB + RSS refresh)
   app.post('/api/admin/refresh', async (c) => {
+    const user = getCurrentUser(c);
+    if (user.role !== 'admin') {
+      return c.json(apiError('Admin access required', 'FORBIDDEN'), 403);
+    }
     const repo = getRepo(c);
     const stats = await runScheduledRefresh(repo, getRss(), getTmdb(c.env), getNow());
     return c.json(stats);
