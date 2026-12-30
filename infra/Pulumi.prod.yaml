@@ -13,3 +13,4 @@ config:
     - www.curtaincall.us
   curtaincall-infra:alwaysUseHttps: "on"
   curtaincall-infra:minTlsVersion: "1.2"
+encryptionsalt: v1:Mf7Esor8DZ0yo79vycyqow==:v1:Pjmhw/ve5ni38IhK:7w+lCbvdqNnCus0MuCCsOV3BBAmAiw==
