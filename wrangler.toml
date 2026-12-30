@@ -2,7 +2,11 @@ name = "curtaincall"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 workers_dev = true
-routes = [{ pattern = "curtaincall.joshuahoover.com", custom_domain = true }]
+routes = [
+  { pattern = "curtaincall.joshuahoover.com", custom_domain = true },
+  { pattern = "curtaincall.us", custom_domain = true },
+  { pattern = "www.curtaincall.us", custom_domain = true },
+]
 
 [[d1_databases]]
 binding = "DB"
