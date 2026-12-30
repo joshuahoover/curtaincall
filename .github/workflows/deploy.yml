@@ -61,18 +61,15 @@ jobs:
       - name: Deploy Worker and assets
         env:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
-          CF_ACCESS_TEAM_DOMAIN: ${{ secrets.CF_ACCESS_TEAM_DOMAIN }}
-          CF_ACCESS_AUD: ${{ secrets.CF_ACCESS_AUD }}
         run: |
           SECRETS_ARGS=()
-          if [ -n "$TMDB_READ_TOKEN" ] || [ -n "$CF_ACCESS_TEAM_DOMAIN" ] || [ -n "$CF_ACCESS_AUD" ]; then
+          if [ -n "$TMDB_READ_TOKEN" ]; then
             node -e '
               const fs = require("fs");
-              const out = {};
-              for (const k of ["TMDB_READ_TOKEN", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"]) {
-                if (process.env[k]) out[k] = process.env[k];
-              }
-              fs.writeFileSync(process.env.RUNNER_TEMP + "/secrets.json", JSON.stringify(out));
+              fs.writeFileSync(
+                process.env.RUNNER_TEMP + "/secrets.json",
+                JSON.stringify({ TMDB_READ_TOKEN: process.env.TMDB_READ_TOKEN }),
+              );
             '
             SECRETS_ARGS=(--secrets-file "$RUNNER_TEMP/secrets.json")
           fi

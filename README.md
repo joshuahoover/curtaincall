@@ -43,36 +43,35 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 
    Open `http://localhost:5173` (Vite proxies `/api/*` and `/health` to `http://127.0.0.1:8787`).
 
-## Deployment (Cloudflare Workers + D1)
+## Deployment & Infrastructure as Code
 
-1. Create your D1 database and update `database_id` in `wrangler.toml`:
+All Cloudflare infrastructure is codified across:
+- **`wrangler.toml`** — Worker runtime, D1 binding, Static Assets, Cron schedule, Custom Domains, Observability (Logs & Traces), non-secret Access `[vars]`, and required secret names (`[secrets]`).
+- **`infra/` (Pulumi TypeScript)** — D1 database resource, `curtaincall.us` zone & hardened TLS settings, and all 3 Cloudflare Zero Trust Access applications & policies (state stored in Cloudflare R2).
+- **`.github/workflows/deploy.yml` & `.github/workflows/infra.yml`** — Automated PR previews and `main` deploys.
 
-   ```bash
-   npx wrangler d1 create curtaincall
-   ```
+See [docs/infrastructure.md](./docs/infrastructure.md) for the full ownership map, Cloudflare API token scopes, one-time R2 bootstrap/import walkthrough (`./infra/scripts/bootstrap-and-import.sh`), and platform-level items that cannot be codified.
 
-2. Apply remote migrations:
+Manual Worker deployment (for local/emergency deploys):
+
+1. Apply remote migrations:
 
    ```bash
    npm run db:migrate:remote
    ```
 
-3. Set production secrets (never enable `ALLOW_LOCAL_DEV_AUTH` in production):
+2. Ensure the Worker secret is set (non-secret `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` live in `wrangler.toml` `[vars]`; never enable `ALLOW_LOCAL_DEV_AUTH` in production):
 
    ```bash
    npx wrangler secret put TMDB_READ_TOKEN
-   npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
-   npx wrangler secret put CF_ACCESS_AUD
    ```
 
-4. Build and deploy:
+3. Build and deploy:
 
    ```bash
    npm run build
    npx wrangler deploy
    ```
-
-5. Protect the Worker URL with a **Cloudflare Zero Trust Access** policy restricted to your account, then open **Settings** in the app to add your initial RSS/Atom podcast, critic, and newsletter sources.
 
 ## Verification Commands
 
@@ -81,8 +80,9 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 - `npm run test:ui` — Run Playwright UI E2E tests across desktop & mobile viewports, capturing screenshots, videos, and traces (first time: `npx playwright install chromium`)
 - `npm run test:ui:report` — Open the Playwright HTML report to inspect captured screenshots, `.webm` videos, and interactive traces
 - `npm run test:ui:codegen` — Record new UI tests interactively by clicking through the app
-- `npm run lint` — ESLint (`typescript-eslint`) + static D1 & migration guardrails (`npm run lint:d1`)
+- `npm run lint` — ESLint (`typescript-eslint`, including `infra/src`) + static D1 & migration guardrails (`npm run lint:d1`)
 - `npm run typecheck` — Strict typecheck across `tsconfig.worker.json`, `tsconfig.ui.json`, and `tsconfig.e2e.json`
+- `npm run typecheck:infra` — Strict typecheck for the `infra/` Pulumi TypeScript project
 - `npm run build` — Full typecheck + Vite UI build (`dist/`) + `wrangler deploy --dry-run`
 
 ## Data Attribution

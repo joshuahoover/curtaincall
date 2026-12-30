@@ -1,0 +1,136 @@
+name: Infrastructure (Pulumi)
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "infra/**"
+      - "wrangler.toml"
+      - ".github/workflows/infra.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Pulumi command to run against prod"
+        required: true
+        default: "preview"
+        type: choice
+        options:
+          - preview
+          - up
+          - refresh
+
+concurrency:
+  group: infra-${{ github.event_name == 'pull_request' && github.head_ref || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Typecheck Pulumi Program
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+
+      - name: Install infra dependencies
+        working-directory: infra
+        run: npm ci
+
+      - name: Typecheck infra
+        working-directory: infra
+        run: npm run typecheck
+
+  pulumi:
+    name: ${{ github.event_name == 'pull_request' && 'Pulumi Preview' || 'Pulumi Apply' }}
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+      # Workaround for Pulumi CLI >= 3.256 + Cloudflare R2 S3 checksum header incompatibility
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify required secrets are configured
+        run: |
+          missing=()
+          for var in CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PULUMI_CONFIG_PASSPHRASE; do
+            if [ -z "${!var:-}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required GitHub Secrets for Pulumi R2 backend: ${missing[*]} (map R2_ACCESS_KEY_ID -> AWS_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY -> AWS_SECRET_ACCESS_KEY). See docs/infrastructure.md for one-time bootstrap instructions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+
+      - name: Install infra dependencies
+        working-directory: infra
+        run: npm ci
+
+      - name: Pulumi Preview (Pull Request)
+        if: github.event_name == 'pull_request'
+        uses: pulumi/actions@v7
+        with:
+          command: preview
+          stack-name: prod
+          work-dir: infra
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          diff: true
+          comment-on-pr: true
+          comment-on-summary: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pulumi Apply (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: pulumi/actions@v7
+        with:
+          command: up
+          stack-name: prod
+          work-dir: infra
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          diff: true
+          comment-on-summary: true
+
+      - name: Pulumi Manual Dispatch
+        if: github.event_name == 'workflow_dispatch'
+        uses: pulumi/actions@v7
+        with:
+          command: ${{ inputs.command }}
+          stack-name: prod
+          work-dir: infra
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          diff: true
+          comment-on-summary: true

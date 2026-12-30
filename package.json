@@ -22,7 +22,10 @@
     "lint:d1": "node scripts/check-d1-guards.mjs",
     "lint": "eslint . && npm run lint:d1",
     "db:migrate:local": "wrangler d1 migrations apply curtaincall --local",
-    "db:migrate:remote": "wrangler d1 migrations apply curtaincall --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply curtaincall --remote",
+    "typecheck:infra": "npm --prefix infra run typecheck",
+    "infra:preview": "npm --prefix infra run preview",
+    "infra:up": "npm --prefix infra run up"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.2",

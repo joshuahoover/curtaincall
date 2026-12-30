@@ -1,12 +1,23 @@
 name = "curtaincall"
+account_id = "a7d0070447e36be30282cae818cdb3d3"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 workers_dev = true
+preview_urls = true
 routes = [
   { pattern = "curtaincall.joshuahoover.com", custom_domain = true },
   { pattern = "curtaincall.us", custom_domain = true },
   { pattern = "www.curtaincall.us", custom_domain = true },
 ]
+
+# Non-secret Access identifiers (values must match the `CurtainCall` Zero Trust Access app in infra/).
+[vars]
+CF_ACCESS_TEAM_DOMAIN = "jhoover.cloudflareaccess.com"
+CF_ACCESS_AUD = "7b7e80bdf4fdcf6ee7df7a4a6a615d8ea550fe97f058bd5bc7118d680bb43362"
+
+# Secret names required on the deployed Worker (values are stored in GitHub/Wrangler secrets).
+[secrets]
+required = ["TMDB_READ_TOKEN"]
 
 [[d1_databases]]
 binding = "DB"
@@ -25,7 +36,15 @@ crons = ["0 */6 * * *"]
 
 [observability]
 enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
 
 [observability.traces]
 enabled = true
-
+head_sampling_rate = 1
+persist = true

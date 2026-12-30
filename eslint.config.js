@@ -7,6 +7,7 @@ export default tseslint.config(
       'dist/**',
       '.wrangler/**',
       'node_modules/**',
+      'infra/node_modules/**',
       'coverage/**',
       'playwright-report/**',
       'test-results/**',
