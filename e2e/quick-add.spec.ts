@@ -22,7 +22,7 @@ test.describe('Quick Add modal', () => {
 
     await shogunOption.click();
 
-    await expect(dialog.getByText('Season 1 · confirmed · Ends 2024-04-23')).toBeVisible();
+    await expect(dialog.getByText('Season 1 · confirmed · Ended 2024-04-23')).toBeVisible();
     await expect(dialog.getByText('Hulu', { exact: true })).toBeVisible();
 
     await dialog.getByLabel('Watchlist notes').fill('Recommended on The Watch podcast');
