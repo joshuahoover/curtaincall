@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures/testFixtures';
 
 async function navigateToSettings(page: Page) {
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
   const menuBtn = page.getByRole('button', { name: 'Navigation menu' });
   if (await menuBtn.isVisible()) {
     await menuBtn.click();
