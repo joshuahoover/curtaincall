@@ -2173,12 +2173,8 @@ dialog.reorder-dialog {
   color: var(--text);
 }
 
-.shared-tabpanels {
-  display: grid;
-}
-
-.shared-tabpanels > [role='tabpanel'] {
-  grid-area: 1 / 1;
+.shared-tabpanels > [role='tabpanel'][hidden] {
+  pointer-events: none;
 }
 
 .shared-tabpanel-inner {

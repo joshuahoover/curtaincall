@@ -248,12 +248,35 @@ test.describe('Watchlist flows', () => {
     const shareUrl = await page.getByLabel('Read-only watchlist share URL').inputValue();
     expect(shareUrl).toContain('/share/');
 
+    // Intercept external TMDB navigations so popup clicks stay offline and deterministic
+    await page.context().route('https://www.themoviedb.org/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><title>TMDB Mock</title><h1>TMDB</h1>',
+      });
+    });
+
     await page.goto(shareUrl);
     const watchlistTab = page.getByRole('tab', { name: /Watchlist/i });
     const watchedTab = page.getByRole('tab', { name: /Watched/i });
     await expect(watchlistTab).toHaveAttribute('aria-selected', 'true');
     await expect(watchedTab).toHaveAttribute('aria-selected', 'false');
-    await expect(page.getByRole('link', { name: 'The Pitt' })).toBeVisible();
+    const sharedWatchlistLink = page.getByRole('link', { name: 'The Pitt' });
+    await expect(sharedWatchlistLink).toBeVisible();
+    await expect(sharedWatchlistLink).toHaveAttribute(
+      'href',
+      'https://www.themoviedb.org/tv/250307',
+    );
+    await expect(sharedWatchlistLink).toHaveAttribute('target', '_blank');
+    await expect(sharedWatchlistLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const [watchlistPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      sharedWatchlistLink.click(),
+    ]);
+    await expect(watchlistPopup).toHaveURL('https://www.themoviedb.org/tv/250307');
+    await watchlistPopup.close();
+
     await expect(page.getByRole('link', { name: 'Severance' })).toBeHidden();
     await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
     await captureSnapshot('shared-watchlist-tab');
@@ -262,7 +285,18 @@ test.describe('Watchlist flows', () => {
     await watchedTab.click();
     await expect(watchedTab).toHaveAttribute('aria-selected', 'true');
     await expect(watchlistTab).toHaveAttribute('aria-selected', 'false');
-    await expect(page.getByRole('link', { name: 'Severance' })).toBeVisible();
+    const sharedWatchedLink = page.getByRole('link', { name: 'Severance' });
+    await expect(sharedWatchedLink).toBeVisible();
+    await expect(sharedWatchedLink).toHaveAttribute('href', 'https://www.themoviedb.org/tv/95396');
+    await expect(sharedWatchedLink).toHaveAttribute('target', '_blank');
+    await expect(sharedWatchedLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const [watchedPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      sharedWatchedLink.click(),
+    ]);
+    await expect(watchedPopup).toHaveURL('https://www.themoviedb.org/tv/95396');
+    await watchedPopup.close();
+
     await expect(page.getByRole('link', { name: 'The Pitt' })).toBeHidden();
     await expect(page.getByRole('link', { name: 'The Bear' })).toHaveCount(0);
     await captureSnapshot('shared-watched-tab');
