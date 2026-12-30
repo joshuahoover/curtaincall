@@ -81,12 +81,13 @@ make_policy_reusable() {
   local policy_id="$2"
   local label="$3"
 
-  local reusable_http
-  reusable_http="$(curl -sS -o /dev/null -w '%{http_code}' \
+  local body is_reusable
+  body="$(curl -fsS \
     -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
     "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/access/policies/${policy_id}")"
+  is_reusable="$(printf '%s' "${body}" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(String(Boolean(d?.result?.reusable)));')"
 
-  if [ "${reusable_http}" = "200" ]; then
+  if [ "${is_reusable}" = "true" ]; then
     echo "    Policy '${label}' (${policy_id}) is already reusable."
     return 0
   fi
