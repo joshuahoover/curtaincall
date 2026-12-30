@@ -15,10 +15,14 @@ routes = [
 OWNER_EMAIL = "j@joshuahoover.com"
 CF_ACCESS_TEAM_DOMAIN = "jhoover.cloudflareaccess.com"
 CF_ACCESS_AUD = "7b7e80bdf4fdcf6ee7df7a4a6a615d8ea550fe97f058bd5bc7118d680bb43362"
+EMAIL_FROM = "noreply@curtaincall.us"
 
 # Secret names required on the deployed Worker (values are stored in GitHub/Wrangler secrets).
 [secrets]
 required = ["TMDB_READ_TOKEN"]
+
+[[send_email]]
+name = "EMAIL"
 
 [[d1_databases]]
 binding = "DB"

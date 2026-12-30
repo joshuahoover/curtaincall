@@ -3,6 +3,7 @@ import {
   AvailabilityWithProvider,
   DateConfidence,
   DEFAULT_WATCHLIST_VIEW_PREFERENCES,
+  EmailOtpCodeRecord,
   GroupByOption,
   MediaType,
   MISS_REMOVAL_THRESHOLD,
@@ -280,6 +281,88 @@ export class Repository {
   async deleteExpiredSessions(nowIso: string): Promise<number> {
     const res = await this.db
       .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+      .bind(nowIso)
+      .run();
+    return res.meta.changes ?? 0;
+  }
+
+  // --- Email OTP Verification Codes ---
+
+  async createEmailOtp(input: {
+    email: string;
+    codeHash: string;
+    displayName: string | null;
+    expiresAt: string;
+    nowIso: string;
+  }): Promise<EmailOtpCodeRecord> {
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(
+        `INSERT INTO email_otp_codes (id, email, code_hash, display_name, attempts, expires_at, created_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .bind(id, input.email, input.codeHash, input.displayName, input.expiresAt, input.nowIso)
+      .run();
+    return {
+      id,
+      email: input.email,
+      code_hash: input.codeHash,
+      display_name: input.displayName,
+      attempts: 0,
+      expires_at: input.expiresAt,
+      created_at: input.nowIso,
+    };
+  }
+
+  async getLatestEmailOtp(email: string): Promise<EmailOtpCodeRecord | null> {
+    return this.db
+      .prepare(
+        `SELECT id, email, code_hash, display_name, attempts, expires_at, created_at
+         FROM email_otp_codes
+         WHERE email = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .bind(email)
+      .first<EmailOtpCodeRecord>();
+  }
+
+  async countRecentEmailOtps(email: string, sinceIso: string): Promise<number> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM email_otp_codes
+         WHERE email = ? AND created_at >= ?`,
+      )
+      .bind(email, sinceIso)
+      .first<{ cnt: number }>();
+    return Number(row?.cnt ?? 0);
+  }
+
+  async incrementEmailOtpAttempts(id: string): Promise<void> {
+    await this.db
+      .prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?')
+      .bind(id)
+      .run();
+  }
+
+  async deleteEmailOtpById(id: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM email_otp_codes WHERE id = ?')
+      .bind(id)
+      .run();
+  }
+
+  async deleteEmailOtpsForEmail(email: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM email_otp_codes WHERE email = ?')
+      .bind(email)
+      .run();
+  }
+
+  async deleteExpiredEmailOtps(nowIso: string): Promise<number> {
+    const res = await this.db
+      .prepare('DELETE FROM email_otp_codes WHERE expires_at <= ?')
       .bind(nowIso)
       .run();
     return res.meta.changes ?? 0;

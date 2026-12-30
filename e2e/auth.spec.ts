@@ -10,8 +10,8 @@ async function navigateToSettings(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
 }
 
-test.describe('Multi-user public sign-up, sign-in, and account flows', () => {
-  test('supports signing out, creating a public member account, hiding admin refresh, and signing back in', async ({
+test.describe('Passwordless email OTP sign-in and account flows', () => {
+  test('supports creating an account via email code, hiding admin refresh, updating display name, signing out, and signing back in', async ({
     page,
     mockApi,
     captureSnapshot,
@@ -26,31 +26,21 @@ test.describe('Multi-user public sign-up, sign-in, and account flows', () => {
     ).toHaveAttribute('href', '/api/auth/access-login');
     await captureSnapshot('auth-sign-in');
 
-    // Switch to Create account tab and verify autofill/accessibility attributes
-    await page.getByRole('tab', { name: 'Create account' }).click();
-    await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
-
     const emailInput = page.getByLabel('Email address');
-    const passwordInput = page.getByLabel('Password', { exact: true });
-    const nameInput = page.getByLabel('Display name (optional)');
-
-    await expect(emailInput).toHaveAttribute('autocomplete', 'username');
-    await expect(passwordInput).toHaveAttribute('autocomplete', 'new-password');
-    await expect(nameInput).toHaveAttribute('autocomplete', 'name');
-
+    await expect(emailInput).toHaveAttribute('autocomplete', 'email');
     await emailInput.fill('newmember@example.com');
-    await passwordInput.fill('my-secure-passphrase');
-    await nameInput.fill('Morgan');
+    await page.getByRole('button', { name: 'Send sign-in code' }).click();
 
-    // Toggle show password works cleanly
-    await page.getByRole('button', { name: 'Show password' }).click();
-    await expect(passwordInput).toHaveAttribute('type', 'text');
-    await page.getByRole('button', { name: 'Hide password' }).click();
-    await expect(passwordInput).toHaveAttribute('type', 'password');
+    await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'newmember@example.com' })).toBeVisible();
 
-    await captureSnapshot('auth-create-account');
+    const codeInput = page.getByLabel('6-digit verification code');
+    await expect(codeInput).toHaveAttribute('autocomplete', 'one-time-code');
+    await expect(codeInput).toHaveAttribute('inputmode', 'numeric');
+    await codeInput.fill('123456');
+    await captureSnapshot('auth-verify-code');
 
-    await page.getByRole('button', { name: 'Create account' }).click();
+    await page.getByRole('button', { name: 'Verify & sign in' }).click();
 
     // Signed in as member: Watchlist loads, global admin Refresh Now button is hidden
     await expect(page.getByRole('heading', { name: 'CurtainCall' })).toBeVisible();
@@ -68,10 +58,11 @@ test.describe('Multi-user public sign-up, sign-in, and account flows', () => {
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('heading', { name: 'Sign in to CurtainCall' })).toBeVisible();
 
-    // Sign back in with the newly created account
+    // Sign back in with another email code
     await page.getByLabel('Email address').fill('newmember@example.com');
-    await page.getByLabel('Password', { exact: true }).fill('my-secure-passphrase');
-    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Send sign-in code' }).click();
+    await page.getByLabel('6-digit verification code').fill('123456');
+    await page.getByRole('button', { name: 'Verify & sign in' }).click();
 
     await expect(page.locator('article[data-item-id]')).toHaveCount(3);
   });

@@ -28,6 +28,7 @@ async function clearMutableTables() {
     env.DB.prepare('DELETE FROM sources'),
     env.DB.prepare('DELETE FROM taste_preferences'),
     env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare('DELETE FROM email_otp_codes'),
     env.DB.prepare("DELETE FROM users WHERE id != 'owner-legacy'"),
   ]);
 }

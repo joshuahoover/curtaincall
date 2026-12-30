@@ -133,6 +133,66 @@ export async function hashSessionToken(rawToken: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+export const OTP_LENGTH = 6;
+export const OTP_TTL_SECONDS = 60 * 10; // 10 minutes
+export const OTP_MAX_ATTEMPTS = 5;
+export const OTP_RESEND_COOLDOWN_SECONDS = 60;
+export const OTP_MAX_REQUESTS_PER_HOUR = 5;
+
+/**
+ * Generates a cryptographically uniform 6-digit numeric OTP code using rejection sampling.
+ */
+export function generateOtpCode(): string {
+  const max = 1_000_000;
+  const limit = Math.floor(0x1_0000_0000 / max) * max;
+  const buf = new Uint32Array(1);
+  let value: number;
+  do {
+    crypto.getRandomValues(buf);
+    value = buf[0]!;
+  } while (value >= limit);
+  return String(value % max).padStart(OTP_LENGTH, '0');
+}
+
+export function normalizeOtpCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, '').trim();
+}
+
+export function isValidOtpCodeFormat(code: string): boolean {
+  return /^\d{6}$/.test(code);
+}
+
+export async function hashOtpCode(email: string, code: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    textEncoder.encode(`${normalizeEmail(email)}:${code}`),
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function verifyOtpCode(
+  email: string,
+  code: string,
+  expectedHashHex: string,
+): Promise<boolean> {
+  const actualHex = await hashOtpCode(email, code);
+  const actualBytes = hexToBytes(actualHex);
+  const expectedBytes = hexToBytes(expectedHashHex);
+  if (!actualBytes || !expectedBytes) return false;
+  return timingSafeEqualBytes(actualBytes, expectedBytes);
+}
+
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }

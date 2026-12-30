@@ -423,7 +423,9 @@ export async function runScheduledRefresh(
   now: Date = new Date(),
 ): Promise<FullRefreshResult> {
   const budget = new SubrequestBudget(MAX_SUBREQUESTS_PER_RUN);
-  await repo.deleteExpiredSessions(now.toISOString());
+  const nowIso = now.toISOString();
+  await repo.deleteExpiredSessions(nowIso);
+  await repo.deleteExpiredEmailOtps(nowIso);
   const mediaStats = await refreshMediaBatch(repo, tmdb, {
     limit: 15,
     budget,

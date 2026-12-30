@@ -84,6 +84,32 @@ export const api = {
     return requestJson('/api/auth/me');
   },
 
+  requestEmailOtp(body: {
+    email: string;
+    display_name?: string;
+  }): Promise<{
+    ok: boolean;
+    email: string;
+    expiresInSeconds: number;
+    cooldownSeconds: number;
+  }> {
+    return requestJson('/api/auth/otp/request', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  verifyEmailOtp(body: {
+    email: string;
+    code: string;
+    display_name?: string;
+  }): Promise<{ user: AuthUser; isNewUser: boolean }> {
+    return requestJson('/api/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
   signup(body: {
     email: string;
     password: string;

@@ -231,6 +231,16 @@ export interface SessionRecord {
   last_seen_at: string;
 }
 
+export interface EmailOtpCodeRecord {
+  id: string;
+  email: string;
+  code_hash: string;
+  display_name: string | null;
+  attempts: number;
+  expires_at: string;
+  created_at: string;
+}
+
 export interface WatchlistItemRecord {
   id: string;
   user_id: string;
