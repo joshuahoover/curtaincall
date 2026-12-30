@@ -6,10 +6,20 @@ import { SettingsView } from './SettingsView';
 import { QuickAddModal } from './QuickAddModal';
 import { BrandMark } from './BrandMark';
 import { SharedWatchlistView } from './SharedWatchlistView';
+import { usePwaStatus } from './usePwaStatus';
 
 export { BrandMark };
 
 type Tab = 'watchlist' | 'watched' | 'inbox' | 'settings';
+
+function getInitialTabFromSearch(): Tab {
+  if (typeof window === 'undefined') return 'watchlist';
+  const param = new URLSearchParams(window.location.search).get('tab');
+  if (param === 'watched' || param === 'inbox' || param === 'settings' || param === 'watchlist') {
+    return param;
+  }
+  return 'watchlist';
+}
 
 function getSharedTokenFromPath(): string | null {
   if (typeof window === 'undefined') return null;
@@ -24,7 +34,7 @@ function getSharedTokenFromPath(): string | null {
 
 export function App() {
   const sharedToken = getSharedTokenFromPath();
-  const [tab, setTab] = useState<Tab>('watchlist');
+  const [tab, setTab] = useState<Tab>(getInitialTabFromSearch);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -35,6 +45,12 @@ export function App() {
   const [navMenuOpen, setNavMenuOpen] = useState(false);
   const [cachedProviders, setCachedProviders] = useState<ProviderDto[]>([]);
   const [cachedProvidersSignal, setCachedProvidersSignal] = useState<number | null>(null);
+
+  const bumpRefresh = useCallback(() => setRefreshSignal((n) => n + 1), []);
+  const { isOffline, updateAvailable, applyUpdate, dismissUpdate } = usePwaStatus({
+    enabled: !sharedToken,
+    onReconnect: bumpRefresh,
+  });
 
   const navMenuId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
@@ -136,8 +152,6 @@ export function App() {
   if (sharedToken) {
     return <SharedWatchlistView token={sharedToken} />;
   }
-
-  const bumpRefresh = () => setRefreshSignal((n) => n + 1);
 
   const closeNavPopover = () => {
     const menu = navMenuRef.current;
@@ -367,6 +381,38 @@ export function App() {
 
       <div className="app-shell">
         <main className="main-content">
+          {isOffline && (
+            <div className="status-banner warning" role="status">
+              <span>You&apos;re offline. Reconnect to load or update your watchlist.</span>
+            </div>
+          )}
+
+          {updateAvailable && (
+            <div className="status-banner info banner-dismissible" role="status">
+              <span>A new version of CurtainCall is available.</span>
+              <div className="banner-actions">
+                <button type="button" className="btn btn-sm btn-primary" onClick={applyUpdate}>
+                  Reload
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon-subtle banner-close-btn"
+                  aria-label="Dismiss update message"
+                  onClick={dismissUpdate}
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                    <path
+                      d="M4 4l8 8M12 4l-8 8"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          )}
+
           {banner && (
             <div className="status-banner info banner-dismissible" role="status">
               <span>{banner}</span>

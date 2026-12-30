@@ -66,7 +66,7 @@ body {
   flex-direction: column;
   max-width: 1120px;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 max(20px, env(safe-area-inset-right, 0px)) 0 max(20px, env(safe-area-inset-left, 0px));
 }
 
 /* Compact sticky Letterboxd-style top navigation bar */
@@ -74,6 +74,7 @@ body {
   position: sticky;
   inset-block-start: 0;
   z-index: 30;
+  padding-top: env(safe-area-inset-top, 0px);
   background: color-mix(in srgb, var(--header-bg) 94%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
@@ -86,7 +87,7 @@ body {
 .site-header-inner {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 max(20px, env(safe-area-inset-right, 0px)) 0 max(20px, env(safe-area-inset-left, 0px));
   min-block-size: 52px;
   display: flex;
   align-items: center;
@@ -850,6 +851,13 @@ body {
   gap: 10px;
 }
 
+.banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .banner-close-btn {
   flex-shrink: 0;
 }
@@ -893,6 +901,11 @@ textarea {
 .status-banner.info {
   background: var(--info-bg);
   color: var(--info-text);
+}
+
+.status-banner.warning {
+  background: var(--warn-bg);
+  color: var(--warn-text);
 }
 
 .group-section {
@@ -1847,7 +1860,7 @@ dialog.reorder-dialog {
 @media (max-width: 680px) {
   .site-header-inner,
   .app-shell {
-    padding: 0 12px;
+    padding: 0 max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
   }
 
   .site-header-inner {
