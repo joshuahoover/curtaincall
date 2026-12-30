@@ -11,9 +11,10 @@
 
   --accent: light-dark(#b33a2b, #e86c5a);
   --accent-text: light-dark(#ffffff, #141111);
-  --brand-dot-1: light-dark(#e8682c, #ff8000);
-  --brand-dot-2: light-dark(#1f9d55, #00e054);
-  --brand-dot-3: light-dark(#2b8ad6, #40bcf4);
+  --brand-stage: light-dark(#1c1818, #0b0d10);
+  --brand-curtain: light-dark(#b33a2b, #e86c5a);
+  --brand-curtain-deep: light-dark(#8c281c, #c94c3b);
+  --brand-check: #fbbf24;
 
   --ok-bg: light-dark(#e6f4ea, #1a3324);
   --ok-text: light-dark(#156334, #7be0a0);

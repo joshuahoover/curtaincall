@@ -13,6 +13,7 @@ import type {
   WatchlistViewMode,
 } from '../domain/types';
 import { api } from './api';
+import { BrandMark } from './BrandMark';
 import { ReadOnlyStarRating } from './StarRating';
 import { TmdbTitleLink } from './TmdbTitleLink';
 
@@ -368,13 +369,7 @@ export function SharedWatchlistView({ token }: SharedWatchlistViewProps) {
       <header className="site-header shared-header">
         <div className="site-header-inner">
           <div className="brand shared-brand">
-            <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 36 16" width="32" height="14" focusable="false">
-                <circle cx="8" cy="8" r="6" fill="var(--brand-dot-1)" />
-                <circle cx="18" cy="8" r="6" fill="var(--brand-dot-2)" />
-                <circle cx="28" cy="8" r="6" fill="var(--brand-dot-3)" />
-              </svg>
-            </span>
+            <BrandMark />
             <h1 className="brand-name">CurtainCall</h1>
             <span className="brand-tag">Shared Lists</span>
           </div>

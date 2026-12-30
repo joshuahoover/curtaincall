@@ -4,7 +4,10 @@ import { WatchlistView } from './WatchlistView';
 import { InboxView } from './InboxView';
 import { SettingsView } from './SettingsView';
 import { QuickAddModal } from './QuickAddModal';
+import { BrandMark } from './BrandMark';
 import { SharedWatchlistView } from './SharedWatchlistView';
+
+export { BrandMark };
 
 type Tab = 'watchlist' | 'watched' | 'inbox' | 'settings';
 
@@ -17,18 +20,6 @@ function getSharedTokenFromPath(): string | null {
   } catch {
     return null;
   }
-}
-
-export function BrandMark() {
-  return (
-    <span className="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 36 16" width="32" height="14" focusable="false">
-        <circle cx="8" cy="8" r="6" fill="var(--brand-dot-1)" />
-        <circle cx="18" cy="8" r="6" fill="var(--brand-dot-2)" />
-        <circle cx="28" cy="8" r="6" fill="var(--brand-dot-3)" />
-      </svg>
-    </span>
-  );
 }
 
 export function App() {
