@@ -14,6 +14,13 @@ export interface InfraConfig {
 }
 
 /**
+ * Owner-only Access login path protected by Cloudflare Zero Trust Access (One-time PIN)
+ * so the site owner can sign in from any browser/phone and set or recover their password
+ * without requiring local CLI access, while all other paths remain open for public sign-up.
+ */
+export const OWNER_ACCESS_LOGIN_PATHS = ['/api/auth/access-login'] as const;
+
+/**
  * Public share paths bypassed by Cloudflare Zero Trust Access so anyone with an
  * unguessable share link can view the shared watchlist and load static bundles.
  */

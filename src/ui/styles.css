@@ -2422,6 +2422,29 @@ dialog.reorder-dialog {
   margin-top: 4px;
 }
 
+.auth-owner-footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.auth-owner-link {
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-owner-link:hover {
+  color: var(--text);
+}
+
+.auth-owner-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .account-panel-header {
   display: flex;
   flex-wrap: wrap;

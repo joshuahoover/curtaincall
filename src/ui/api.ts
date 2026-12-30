@@ -80,7 +80,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   // --- Auth & Account ---
 
-  getCurrentUser(): Promise<{ user: AuthUser | null }> {
+  getCurrentUser(): Promise<{ user: AuthUser | null; accessLoginEnabled?: boolean }> {
     return requestJson('/api/auth/me');
   },
 

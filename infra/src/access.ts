@@ -2,13 +2,13 @@ import * as cloudflare from '@pulumi/cloudflare';
 import * as pulumi from '@pulumi/pulumi';
 import {
   InfraConfig,
+  OWNER_ACCESS_LOGIN_PATHS,
   PUBLIC_SHARE_PATHS,
   PWA_PUBLIC_PATHS,
 } from './config';
 
 export interface AccessResources {
   allowOwnerPolicy: cloudflare.ZeroTrustAccessPolicy;
-  bypassPublicAppPolicy: cloudflare.ZeroTrustAccessPolicy;
   bypassPublicSharePolicy: cloudflare.ZeroTrustAccessPolicy;
   bypassPwaAssetsPolicy: cloudflare.ZeroTrustAccessPolicy;
   mainApp: cloudflare.ZeroTrustAccessApplication;
@@ -37,9 +37,12 @@ function buildPublicDestinations(
  * applications across all production hostnames (`curtaincall.joshuahoover.com`,
  * `curtaincall.jhoover.workers.dev`, `curtaincall.us`, `www.curtaincall.us`).
  *
- * CurtainCall uses app-level multi-user session authentication with public sign-up,
- * so the main Access application uses a public bypass policy (updated in-place while
- * keeping `protect: true` on the existing Access app resource).
+ * CurtainCall uses app-level multi-user session authentication with public sign-up
+ * on all normal routes. The protected `CurtainCall` Access application (`mainApp`,
+ * preserving its existing `aud` and `protect: true`) is scoped strictly to
+ * `/api/auth/access-login` with `allowOwnerPolicy` so the site owner can sign in
+ * via One-time PIN from any device to claim or recover their admin account without
+ * CLI access.
  */
 export function createAccessResources(
   cfg: InfraConfig,
@@ -56,20 +59,6 @@ export function createAccessResources(
           email: {
             email: cfg.ownerEmail,
           },
-        },
-      ],
-    },
-  );
-
-  const bypassPublicAppPolicy = new cloudflare.ZeroTrustAccessPolicy(
-    'curtaincall-policy-bypass-public-app',
-    {
-      accountId: cfg.accountId,
-      name: 'Bypass for public multi-user app',
-      decision: 'bypass',
-      includes: [
-        {
-          everyone: {},
         },
       ],
     },
@@ -111,18 +100,21 @@ export function createAccessResources(
       accountId: cfg.accountId,
       type: 'self_hosted',
       name: 'CurtainCall',
-      domain: primaryHostname,
-      destinations: buildPublicDestinations(cfg.accessHostnames),
+      domain: `${primaryHostname}${OWNER_ACCESS_LOGIN_PATHS[0]}`,
+      destinations: buildPublicDestinations(
+        cfg.accessHostnames,
+        OWNER_ACCESS_LOGIN_PATHS,
+      ),
       allowedIdps: [oneTimePinIdpId],
       appLauncherVisible: true,
-      autoRedirectToIdentity: false,
+      autoRedirectToIdentity: true,
       sessionDuration: '24h',
       enableBindingCookie: false,
       httpOnlyCookieAttribute: true,
       optionsPreflightBypass: false,
       policies: [
         {
-          id: bypassPublicAppPolicy.id,
+          id: allowOwnerPolicy.id,
           precedence: 1,
         },
       ],
@@ -186,7 +178,6 @@ export function createAccessResources(
 
   return {
     allowOwnerPolicy,
-    bypassPublicAppPolicy,
     bypassPublicSharePolicy,
     bypassPwaAssetsPolicy,
     mainApp,

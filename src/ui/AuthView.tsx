@@ -7,9 +7,10 @@ type AuthMode = 'signin' | 'signup';
 
 interface AuthViewProps {
   onAuthenticated: (user: AuthUser) => void;
+  accessLoginEnabled?: boolean;
 }
 
-export function AuthView({ onAuthenticated }: AuthViewProps) {
+export function AuthView({ onAuthenticated, accessLoginEnabled = false }: AuthViewProps) {
   const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -248,6 +249,14 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                   {submitting ? 'Creating account…' : 'Create account'}
                 </button>
               </form>
+            )}
+
+            {accessLoginEnabled && mode === 'signin' && (
+              <div className="auth-owner-footer">
+                <a className="auth-owner-link" href="/api/auth/access-login">
+                  Site owner? Sign in with Cloudflare Access
+                </a>
+              </div>
             )}
           </section>
         </main>

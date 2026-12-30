@@ -85,19 +85,26 @@ export function isSecureRequest(reqUrl: string): boolean {
   }
 }
 
-export function parseSessionCookie(cookieHeader: string | undefined): string | null {
+export function parseCookieValue(
+  cookieHeader: string | undefined,
+  cookieName: string,
+): string | null {
   if (!cookieHeader) return null;
   const parts = cookieHeader.split(';');
   for (const part of parts) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const name = part.slice(0, idx).trim();
-    if (name === SESSION_COOKIE_NAME) {
+    if (name === cookieName) {
       const value = part.slice(idx + 1).trim();
       return value.length > 0 ? value : null;
     }
   }
   return null;
+}
+
+export function parseSessionCookie(cookieHeader: string | undefined): string | null {
+  return parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
 }
 
 export function buildSessionCookie(
