@@ -1,6 +1,7 @@
 ## Summary
 
 - What changed and why:
+- AI / agent-driven? *(If an AI agent authored or assisted with this PR, state which tool and what it changed.)*
 
 ## D1 & Performance Checklist
 

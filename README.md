@@ -101,6 +101,10 @@ Manual Worker deployment (for local/emergency deploys):
 - US streaming watch provider availability data is powered by [JustWatch](https://www.justwatch.com/) via TMDB.
 - Personal/non-commercial use only under TMDB's free API terms.
 
+## Contributing
+
+Contributions — including clearly disclosed AI/agent-driven PRs — are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the quick start, required checks, and PR process.
+
 ## License
 
 Source code is licensed under the [MIT License](./LICENSE). The MIT license applies only to this repository's source code; anyone deploying or redistributing an instance must provide their own TMDB API token and comply with TMDB, JustWatch, and any configured feed/source terms of service.
