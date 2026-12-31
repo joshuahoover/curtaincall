@@ -1,0 +1,9 @@
+# Local development secrets/overrides for Wrangler (copy to .dev.vars)
+TMDB_READ_TOKEN=your_tmdb_v4_read_access_token_here
+# Local-only bypass (strictly enforced to localhost / 127.0.0.1 in src/api/auth.ts)
+ALLOW_LOCAL_DEV_AUTH=true
+# CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are non-secret [vars] in wrangler.toml;
+# uncomment below only if you need to override them locally:
+# CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# CF_ACCESS_AUD=your_cloudflare_access_aud_tag
+

@@ -1,0 +1,9 @@
+name: curtaincall-infra
+description: Cloudflare infrastructure as code (Pulumi TypeScript) for CurtainCall
+runtime:
+  name: nodejs
+  options:
+    packagemanager: npm
+main: src/index.ts
+# Configure the R2 backend URL via `pulumi login` or CI `cloud-url`:
+#   s3://curtaincall-pulumi-state?endpoint=<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true

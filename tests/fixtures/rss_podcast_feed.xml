@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>The Watch Podcast</title>
+    <item>
+      <guid>ep-401</guid>
+      <title>Best of Winter TV: &quot;Severance&quot; &amp; &quot;Dune: Part Two&quot;</title>
+      <link>https://example.com/podcast/ep-401</link>
+      <pubDate>Thu, 24 Dec 2026 14:00:00 GMT</pubDate>
+      <itunes:summary>&lt;p&gt;We break down &lt;b&gt;&quot;Severance&quot;&lt;/b&gt; Season 2 and revisit &quot;Dune: Part Two&quot; ahead of awards season.&lt;/p&gt;</itunes:summary>
+    </item>
+    <item>
+      <guid>ep-402</guid>
+      <title>Unsafe link test</title>
+      <link>javascript:alert(1)</link>
+      <description>Should be skipped due to unsafe link scheme.</description>
+    </item>
+  </channel>
+</rss>

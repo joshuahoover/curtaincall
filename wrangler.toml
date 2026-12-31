@@ -1,0 +1,55 @@
+name = "curtaincall"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = true
+routes = [
+  { pattern = "curtaincall.us", custom_domain = true },
+  { pattern = "www.curtaincall.us", custom_domain = true },
+]
+
+# Non-secret identifiers & bootstrap admin email.
+# Production values are injected at deploy time by .github/workflows/deploy.yml
+# from GitHub Actions Secrets/Variables.
+[vars]
+OWNER_EMAIL = "owner@example.com"
+CF_ACCESS_TEAM_DOMAIN = ""
+CF_ACCESS_AUD = ""
+EMAIL_FROM = "noreply@curtaincall.us"
+
+# Secret names required on the deployed Worker (values are stored in GitHub/Wrangler secrets).
+[secrets]
+required = ["TMDB_READ_TOKEN"]
+
+[[send_email]]
+name = "EMAIL"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "curtaincall"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/health"]
+
+[triggers]
+crons = ["0 */2 * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true

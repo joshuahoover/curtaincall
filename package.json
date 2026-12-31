@@ -1,0 +1,52 @@
+{
+  "name": "curtaincall",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:worker": "wrangler dev",
+    "dev:ui": "vite",
+    "typecheck:worker": "tsc -p tsconfig.worker.json --noEmit",
+    "typecheck:ui": "tsc -p tsconfig.ui.json --noEmit",
+    "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
+    "typecheck": "npm run typecheck:worker && npm run typecheck:ui && npm run typecheck:e2e",
+    "build:ui": "vite build",
+    "build:worker": "wrangler deploy --dry-run",
+    "build": "npm run typecheck && npm run build:ui && npm run build:worker",
+    "test": "vitest run",
+    "test:perf": "vitest run tests/d1-perf.test.ts",
+    "test:ui": "playwright test",
+    "test:ui:headed": "playwright test --headed",
+    "test:ui:report": "playwright show-report",
+    "test:ui:codegen": "playwright codegen http://127.0.0.1:4173",
+    "lint:d1": "node scripts/check-d1-guards.mjs",
+    "lint": "eslint . && npm run lint:d1",
+    "db:migrate:local": "wrangler d1 migrations apply curtaincall --local",
+    "db:migrate:remote": "wrangler d1 migrations apply curtaincall --remote",
+    "typecheck:infra": "npm --prefix infra run typecheck",
+    "infra:preview": "npm --prefix infra run preview",
+    "infra:up": "npm --prefix infra run up"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.12.2",
+    "hono": "^5.0.6",
+    "jose": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "eslint": "^10.17.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.6",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  }
+}
