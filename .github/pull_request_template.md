@@ -18,3 +18,4 @@ Check every box that applies before merging:
 - [ ] `npm test` (includes `tests/d1-perf.test.ts`)
 - [ ] `npm run build`
 - [ ] `npm run test:ui` (if UI changed)
+- [ ] Updated affected docs (`README.md`, `docs/designs/curtaincall.md`, `docs/infrastructure.md`) where applicable

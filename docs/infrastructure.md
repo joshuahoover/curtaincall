@@ -6,7 +6,7 @@ CurtainCall splits infrastructure cleanly across **Wrangler** (Worker deployment
 
 | Layer | Managed By | Source of Truth | Resources |
 |---|---|---|---|
-| **Worker runtime & edge routing** | Wrangler | `wrangler.toml`, `.github/workflows/deploy.yml` | `curtaincall` Worker script, Static Assets (`dist/`), D1 binding (`DB`), Cron trigger (`0 */2 * * *`), `workers_dev`, `preview_urls`, Custom Domains (`curtaincall.joshuahoover.com`, `curtaincall.us`, `www.curtaincall.us`), plaintext `[vars]` (`OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), required secret contract (`TMDB_READ_TOKEN`), Observability Logs & Traces |
+| **Worker runtime & edge routing** | Wrangler | `wrangler.toml`, `.github/workflows/deploy.yml` | `curtaincall` Worker script, Static Assets (`dist/`), D1 binding (`DB`), Email Sending binding (`EMAIL`), Cron trigger (`0 */2 * * *`), `workers_dev`, `preview_urls`, Custom Domains (`curtaincall.joshuahoover.com`, `curtaincall.us`, `www.curtaincall.us`), plaintext `[vars]` (`OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `EMAIL_FROM`), required secret contract (`TMDB_READ_TOKEN`), Observability Logs & Traces |
 | **D1 database schema** | Wrangler | `migrations/*.sql` | SQLite tables, indexes, and schema migrations |
 | **D1 database resource** | Pulumi (`infra/`) | `infra/src/d1.ts` | `curtaincall` D1 database (`2b8086fb-de93-4408-87e1-571d19e5fe2e`), `readReplication = disabled`, `protect: true` |
 | **Dedicated domain zone & TLS** | Pulumi (`infra/`) | `infra/src/zone.ts` | `curtaincall.us` zone (`998a92b2eaa45f08ea5f244b7ccf888d`, `protect: true`) + 10 explicit `ZoneSetting`s (`ssl = full`, `always_use_https = on`, `min_tls_version = 1.2`, `automatic_https_rewrites = on`, `tls_1_3 = on`, `brotli = on`, `http3 = on`, `ipv6 = on`, `opportunistic_encryption = on`, `security_level = medium`) |
@@ -86,15 +86,15 @@ After the script succeeds:
 
 > **Note on Pulumi CLI >= 3.256 + Cloudflare R2:** Both `infra/scripts/bootstrap-and-import.sh` and `.github/workflows/infra.yml` export `AWS_REQUEST_CHECKSUM_CALCULATION=when_supported` to avoid Cloudflare R2 rejecting Go Cloud's `UNSIGNED-PAYLOAD` checksum header (`pulumi/pulumi#24219`). Set that env var when running `pulumi` CLI commands locally against R2 as well.
 
-## 5. CI/CD Workflow (`.github/workflows/infra.yml`)
+## 5. CI/CD Workflows (`.github/workflows/` & `.github/dependabot.yml`)
 
-- **Pull Requests** touching `infra/**`, `wrangler.toml`, or `.github/workflows/infra.yml`:
-  - Typechecks `infra/` (`npm --prefix infra run typecheck`).
-  - Runs `pulumi preview --diff` against `prod` and posts the plan as a PR comment.
-- **Pushes to `main`** touching `infra/**` or `.github/workflows/infra.yml`:
-  - Typechecks `infra/` and runs `pulumi up` against `prod`.
-- **Manual dispatch (`workflow_dispatch`):**
-  - Run `preview`, `up`, or `refresh` on demand from the GitHub Actions UI.
+- **`.github/workflows/ci.yml`** (PRs to `main`): runs `npm run lint`, `npm test`, `npm run build`, and Playwright UI E2E tests (`npm run test:ui`), uploading the Playwright report artifact.
+- **`.github/workflows/deploy.yml`** (pushes to `main`): runs the same verification suite, applies remote D1 migrations (`wrangler d1 migrations apply curtaincall --remote --force`), and deploys the Worker, static assets, and `TMDB_READ_TOKEN` secret.
+- **`.github/workflows/infra.yml`:**
+  - **Pull Requests** touching `infra/**`, `wrangler.toml`, or `.github/workflows/infra.yml`: typechecks `infra/` (`npm --prefix infra run typecheck`), runs `pulumi preview --diff` against `prod`, and posts the plan as a PR comment. (For `dependabot[bot]` PRs without Dependabot secrets configured, the live Pulumi preview is skipped cleanly after typecheck passes.)
+  - **Pushes to `main`** touching `infra/**` or `.github/workflows/infra.yml`: typechecks `infra/` and runs `pulumi up` against `prod`.
+  - **Manual dispatch (`workflow_dispatch`):** run `preview`, `up`, `refresh`, or `bootstrap` on demand from the GitHub Actions UI.
+- **`.github/dependabot.yml`:** weekly grouped minor/patch dependency updates with cooldowns (7d minor/patch, 14d major; security updates bypass cooldown) for root npm, `infra/`, and GitHub Actions.
 
 ## 6. Common Changes
 

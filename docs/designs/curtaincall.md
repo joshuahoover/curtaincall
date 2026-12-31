@@ -1,16 +1,18 @@
-# CurtainCall — Personal TV & Movie Watchlist with Service & Finale-Date Grouping
+# CurtainCall — TV & Movie Watchlist with Service & Finale-Date Grouping
 
 *   **Author:** Joshua Hoover
-*   **Status:** Proposed
+*   **Status:** Implemented (updated 2026-12-30)
 *   **Date:** 2026-12-26
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-CurtainCall is a private, single-user web application for a viewer in the United States. It replaces a manually maintained watchlist of TV series and movies heard about through podcasts, articles, and word of mouth. CurtainCall automatically resolves US streaming availability and latest-season completion dates (the date all episodes are available to stream, stored as `finale_date`), and collects candidate titles from user-configured RSS/Atom feeds in a review inbox. Each title receives a deterministic 0–100 score with plain-English reasons, and the watchlist can be grouped and sorted by US streaming service, season completion date, or score.
+CurtainCall is a multi-user web application for viewers in the United States. It replaces a manually maintained watchlist of TV series and movies heard about through podcasts, articles, and word of mouth. CurtainCall automatically resolves US streaming availability and latest-season completion dates (the date all episodes are available to stream, stored as `finale_date`), and polls shared RSS/Atom/web-page sources into each user's review inbox. Each title receives a deterministic 0–100 score with plain-English reasons, and the watchlist can be grouped and sorted by custom drag-and-drop order, US streaming service, season completion date, or score.
 
-V1 targets personal use only; commercial release is out of scope.
+The app also supports separate **Watchlist** (`queued`, `watching`) and **Watched** (`completed`) views, half-star ratings (`0.5`–`5.0`), preferred streaming providers, persisted view preferences, unguessable read-only public share links (`/share/:token`), and Tier 1 PWA installation with offline awareness.
+
+V1 targets personal/non-commercial use under TMDB's free API terms; commercial release is out of scope.
 
 ## The Problem
 
@@ -28,19 +30,19 @@ Maintaining a long watchlist across fragmented US streaming services requires ma
 
 *   **Automate routine metadata lookups for saved titles:** Given a series or movie added to the watchlist, resolve its current US streaming service (`region='US'`), tier classification (base subscription, add-on channel, or free with ads), and season completion date (`finale_date`), with manual provider override support when upstream feeds misclassify a tier.
 *   **Make date uncertainty explicit:** Label every season completion date with its canonical `date_confidence` state (`confirmed`, `estimated`, `all_at_once_drop`, `hiatus_tbd`, or `split_part_pending`) and a `last_checked_at` timestamp.
-*   **Support binge-ready grouping and sorting:** Let the user **group** their watchlist by US streaming service or by rolling season completion-date bucket, and **sort** by service, season completion date, or recommendation score.
-*   **Source-backed discovery via review inbox:** Poll user-configured RSS/Atom feeds (podcasts, critic reviews, newsletters) into a review inbox (`pending`) with short attribution snippets (`<= 240` chars) and outbound links—never copying full articles or transcripts.
+*   **Support binge-ready grouping and sorting:** Let the user **group** their watchlist by US streaming service, rolling season completion-date bucket, or ungrouped list (`none`), and **sort** by custom drag-and-drop order, recommendation score, season completion date, or service, with preferences persisted per user.
+*   **Source-backed discovery via shared ingestion + per-user inbox:** Poll shared RSS/Atom/web-page sources (podcasts, critic reviews, newsletters, web pages) once into `source_mentions`, surfaced in each subscribed user's review inbox (`pending`) with short attribution snippets (`<= 240` chars) and outbound links—never copying full articles or transcripts.
 *   **Transparent deterministic fit scoring:** Compute a reproducible 0–100 recommendation score from explicit weights and display how each factor affected the score.
-*   **Private, low-overhead use:** No social feeds and no required episode-by-episode logging.
-*   **Replaceable data-provider boundary:** Keep metadata, US availability, and RSS feed ingestion behind TypeScript adapter interfaces so personal-tier APIs can be replaced by commercially licensed feeds if commercial licensing is later required.
+*   **Multi-user isolation with low overhead:** Per-user watchlists, ratings, preferences, share links, source subscriptions, and inbox decisions, with optional read-only sharing and no social feeds or required episode-by-episode logging.
+*   **Replaceable data-provider boundary:** Keep metadata, US availability, and RSS/source ingestion behind TypeScript adapter interfaces so personal-tier APIs can be replaced by commercially licensed feeds if commercial licensing is later required.
 
 ## Non-Goals
 
 *   **Automated subscription rotation schedules:** CurtainCall will not generate "subscribe to Service A in January, Service B in February" plans.
 *   **Weekly viewing-hour capacity math:** No hour-budget estimation or bin-packing optimization.
 *   **Direct subscription billing or cancellation management:** CurtainCall will not store payment credentials, track invoices, or cancel services on the user's behalf.
-*   **Social networking features:** No followers, public profiles, friend feeds, or community comment threads.
-*   **Household or multi-profile optimization:** Built for one individual viewer's taste and list.
+*   **Social networking features:** No followers, public profiles, friend feeds, or community comment threads. (Read-only `/share/:token` links are supported.)
+*   **Household or multi-profile optimization:** Each user account has its own independent watchlist and taste profile.
 *   **Non-US streaming catalogs:** `region='US'` availability only (TMDB does not distinguish contiguous US from Alaska, Hawaii, or US territories).
 *   **Live sports and live news scheduling.**
 *   **Full-text redistribution of reviews or transcripts:** Link out to original reviews/episodes with brief attribution only.
@@ -49,12 +51,12 @@ Maintaining a long watchlist across fragmented US streaming services requires ma
 
 ## Decisions Made
 
-*   **Intake scope (Hybrid V1):** Manual quick-add plus curated RSS/Atom polling into a human-reviewed inbox (`pending` → `approved` / `dismissed`).
-*   **Initial `sources` table:** Left empty in schema migrations; the user adds RSS/Atom feeds via `SettingsView` after deployment.
+*   **Intake scope (Hybrid V1):** Manual quick-add plus curated RSS/Atom/web-page polling into a human-reviewed per-user inbox (`pending` → `approved` / `dismissed`).
+*   **Shared ingestion & default sources:** `migrations/0003_seed_default_sources.sql` seeds 9 default sources (podcasts, newsletter, critic RSS, and `web_page` entries). `sources` and `source_mentions` are shared across users; per-user customizations live in `user_sources` (name, `trust_weight`, `enabled`) and `user_mention_decisions` (`approved` / `dismissed`).
 *   **Scoring model (Deterministic V1):** Weighted 0–100 formula using canonical TMDB genre overlap, watchlist ratings (`>= 4`), explicit genre likes/avoids, dismissals, configured source `trust_weight`, and TMDB baseline rating. Computed on read with zero external calls.
 *   **Split-season & `TBD` bucketing:** Split seasons are derived directly from TMDB episode air-date patterns and stored on `seasons` (`date_confidence = 'split_part_pending'`, `part_summary`); rolling completion-date buckets (`<= 30d`, `31–90d`, `90+d`) prevent boundary gaps between fixed calendar periods.
-*   **V1 hosting & test stack:** **Cloudflare Workers + D1 (SQLite) + Cron Triggers + Static Assets**, using **Hono** for HTTP routing, **React + Vite (TypeScript)** for the UI, **`fast-xml-parser`** for RSS/Atom parsing, **`jose`** for RS256 Cloudflare Access JWT verification, and **Vitest + `@cloudflare/vitest-pool-workers`** so integration tests run directly against Miniflare D1 with foreign keys enforced.
-*   **Auth:** Cloudflare Access (`Cf-Access-Jwt-Assertion` verified via `jose` against Access JWKS) in production, failing closed if env vars are unset. Local dev bypass (`ALLOW_LOCAL_DEV_AUTH=true` in `.dev.vars`) is restricted strictly to `localhost` / `127.0.0.1` requests. Cloudflare Cron invokes `scheduled()` directly with no HTTP secret needed; manual `POST /api/admin/refresh` uses Cloudflare Access auth.
+*   **Hosting & test stack:** **Cloudflare Workers + D1 (SQLite) + Cron Triggers (`0 */2 * * *`) + Static Assets + Email Sending (`SendEmail`)**, using **Hono** for HTTP routing, **React 19 + Vite (TypeScript)** for the UI, **`fast-xml-parser`** for RSS/Atom parsing, **`jose`** for RS256 Cloudflare Access JWT verification, **Pulumi TypeScript** (`infra/`) for Cloudflare IaC, **Vitest + `@cloudflare/vitest-pool-workers`** for Miniflare D1 integration and performance tests, and **Playwright** for desktop/mobile E2E tests.
+*   **Auth:** Multi-user app-level authentication backed by **HttpOnly session cookies** (`curtaincall_session`, SHA-256 hashed tokens in D1 `sessions`, 30-day TTL). Primary sign-in/sign-up uses **passwordless 6-digit email OTP codes** delivered via Cloudflare Email Sending (`POST /api/auth/otp/request` and `POST /api/auth/otp/verify`, hashed in `email_otp_codes`). Optional **password sign-in** (`PBKDF2-SHA256`, 100k iterations) is supported for existing accounts that set a password via `POST /api/auth/password`; `POST /api/auth/signup` is retired (`410`). **Cloudflare Access** (`Cf-Access-Jwt-Assertion` verified via `jose` against Access JWKS) is scoped to `/api/auth/access-login` so site admins/owner (`OWNER_EMAIL`) can sign in via One-time PIN to claim or recover their account. Local dev bypass (`ALLOW_LOCAL_DEV_AUTH=true` in `.dev.vars`, optional `X-Dev-User-Email` header) is restricted strictly to `localhost` / `127.0.0.1`. Cloudflare Cron invokes `scheduled()` directly with no HTTP secret needed.
 
 ## Open Questions
 
@@ -92,34 +94,44 @@ None.
 
 ```text
 +-------------------------------------------------------------------+
-|               React + Vite SPA (Cloudflare Static Assets)         |
-|  - WatchlistView (Group: service | end_date; Sort: + score)       |
-|  - InboxView ("Suggested from sources": Approve / Dismiss)        |
+|         React 19 + Vite SPA + PWA (Cloudflare Static Assets)      |
+|  - AuthView (Email OTP, optional password, owner Access login)    |
+|  - WatchlistView & WatchedView (Group: none|service|end_date;     |
+|    Sort: custom|score|end_date|service; drag-and-drop order)      |
+|  - InboxView (Per-user source suggestions: Approve / Dismiss)     |
 |  - QuickAddModal (search -> preview US service & date -> save)    |
-|  - SettingsView (seed titles, genres, configured RSS sources)     |
+|  - SettingsView (profile, password, seeds, providers, sources,    |
+|    public share link)                                             |
+|  - SharedWatchlistView (/share/:token, read-only)                 |
 +-------------------------------+-----------------------------------+
-                                | HTTPS (Cloudflare Access JWT)
+                                | HTTPS (HttpOnly session cookie;
+                                |        Access JWT on access-login)
                                 v
 +-------------------------------------------------------------------+
 |              Cloudflare Worker (src/index.ts, Hono)               |
 |  fetch(): API Routes + Static Assets  |  scheduled(): Cron Jobs   |
+|  - Request-scoped D1 telemetry (instrumented-db.ts)               |
+|  - Cloudflare Email Sending (EMAIL binding for 6-digit OTPs)      |
 +-------+-------------------------+-------------------------+-------+
         |                         |                         |
         v                         v                         v
 +---------------+   +---------------------------+   +---------------+
 | D1 Database   |   | Deterministic Scorer      |   | Bounded Batch |
 | (SQLite DDL)  |   | & Grouping Engine         |   | Refresh Jobs  |
-| - titles      |   | - 0..100 weighted score   |   | - RSS poller  |
-| - seasons     |   | - rolling date buckets    |   | - TMDB series |
-| - providers   |   | - provider tier filtering |   |   & movie sync|
-| - availability|   +-------------+-------------+   | - hard 25-req |
-| - sources     |                 |                 |   budget cap  |
-| - mentions    |                 v                 +-------+-------+
-| - watchlist   |   +---------------------------------------+-------+
-| - preferences |   |            External Adapter Layer             |
-+---------------+   |  tmdb.ts (metadata, episodes, US providers)   |
-                    |  rss.ts (RSS/Atom parser w/ SSRF guards)      |
-                    +-----------------------------------------------+
+| - users       |   | - 0..100 weighted score   |   | - cron */2h   |
+| - sessions    |   | - rolling date buckets    |   | - prune OTPs  |
+| - email_otp.. |   | - provider tier filtering |   |   & sessions  |
+| - titles      |   | - global custom ordering  |   | - RSS/web +   |
+| - seasons     |   +-------------+-------------+   |   TMDB sync   |
+| - providers   |                 |                 | - 60-subreq   |
+| - availability|                 v                 |   budget cap  |
+| - sources     |   +---------------------------------------+-------+
+| - user_sources|   |            External Adapter Layer             |
+| - mentions    |   |  tmdb.ts (metadata, episodes, US providers)   |
+| - user_decis..|   |  rss.ts (RSS/Atom/web parser w/ SSRF guards)  |
+| - watchlist.. |   |  email.ts (Cloudflare SendEmail OTP sender)   |
+| - taste_prefs |   +-----------------------------------------------+
++---------------+
 ```
 
 ### Upstream API Constraints & Fallbacks
@@ -162,11 +174,12 @@ All calendar comparisons use `today` formatted as `YYYY-MM-DD` in `America/New_Y
     *   Series `hiatus_tbd` / `split_part_pending` / `upcoming`: re-check every **72 hours**.
     *   Series `complete` or saved movies: re-check every **7 days** (for service changes).
     *   Failing RSS feeds: exponential backoff (6h → 24h → 72h).
-*   **Hard Subrequest Budget (`MAX_SUBREQUESTS_PER_RUN = 25`):**
-    *   A shared per-invocation `SubrequestBudget(25)` counter wraps every outbound `fetch()` inside `scheduled()` and `POST /api/admin/refresh`, stopping cleanly before reaching Cloudflare Free tier's 50-subrequest limit.
-    *   `refreshMediaBatch(limit = 6)` refreshes up to 6 due seasons/movies (`<= 2` TMDB calls per series, `1` per movie → `<= 12` subrequests).
-    *   `pollSourcesBatch(limit = 3, maxItemsPerFeed = 10, maxTmdbLookups = 5)` fetches up to 3 due feeds (`<= 3` subrequests) and spends at most `5` live TMDB search+hydrate call pairs (`<= 10` subrequests total across the batch).
-    *   Worst-case total: `12 + 3 + 10 = 25` subrequests per Cron invocation (`0 */6 * * *`, 4 runs/day = up to 24 media refreshes and 12 feed polls/day). Target capacity: ~150 watchlist items and ~15 RSS feeds at `$0/month` on Cloudflare Workers Free + D1 Free + TMDB free tier.
+*   **Hard Subrequest Budget (`MAX_SUBREQUESTS_PER_RUN = 60`):**
+    *   A shared per-invocation `SubrequestBudget(60)` counter wraps every outbound `fetch()` inside `scheduled()` and `POST /api/admin/refresh`, enforcing a strict per-run cap.
+    *   Each scheduled run first prunes expired `sessions` and `email_otp_codes` rows in D1.
+    *   `refreshMediaBatch(limit = 15)` refreshes up to 15 due seasons/movies (`<= 2` TMDB calls per series, `1` per movie).
+    *   `pollSourcesBatch(limit = 6, maxItemsPerFeed = 10, maxTmdbLookups = 10)` fetches up to 6 due sources and spends at most `10` live TMDB lookup pairs while staying inside the shared budget.
+    *   Runs on Cron schedule `0 */2 * * *` (12 runs/day).
 
 ### Grouping, Visibility & Sorting Rules
 
@@ -183,9 +196,11 @@ All calendar comparisons use `today` formatted as `YYYY-MM-DD` in `America/New_Y
     5.  Series with `finale_date <= today + 90 days` → `Finishes in 31–90 Days`.
     6.  Series with `finale_date > today + 90 days` → `Later (90+ Days)`.
 *   **Sort Keys (within or across groups):**
+    *   `custom`: persisted global user order from `watchlist_order.position ASC` (tie-breaker: `added_at DESC`).
     *   `score`: `DESC` (tie-breaker: `title.name ASC`).
     *   `end_date`: `finale_date ASC` (`NULL` last, tie-breaker: `score DESC`).
     *   `service`: alphabetically first qualifying `canonical_name ASC` (`Unavailable / Not Streaming` last).
+*   **Views & Grouping:** In addition to `service` and `end_date`, `groupBy=none` renders a flat ungrouped list. **Watchlist** shows active items (`queued`, `watching`), while **Watched** shows `completed` items; `dropped` and `dismissed` items are hidden unless explicitly included.
 
 ### Deterministic Scoring Formula (`src/scoring/engine.ts`, `model_version = 'v1-det'`)
 
@@ -209,9 +224,25 @@ Every title receives a clamped integer score in `[0, 100]` computed on read from
 *   **Sanitization:** Strips all HTML tags, truncates `short_attribution` to `240` characters, and accepts only `http:` / `https:` for `item_url`.
 *   **Candidate title matching (deterministic V1):** Extracts quoted phrases (single/double/smart quotes) from item title + snippet; normalizes case/punctuation and checks existing `titles.name` in D1 first. If unmatched and `SubrequestBudget` + `maxTmdbLookups` permit, queries TMDB `/3/search/multi` and accepts exact normalized title matches (hydrating details + US availability + episodes immediately so `InboxView` renders complete metadata). Unmatched or ambiguous mentions are skipped without creating inbox entries. Mentions deduplicate on `UNIQUE (source_id, item_guid, title_id)`.
 
-### Logical & Physical Schema (`migrations/0001_initial_schema.sql`, D1/SQLite)
+### Logical & Physical Schema (`migrations/0001_*.sql`–`0014_*.sql`, D1/SQLite)
 
 Scores are computed on read from current database rows rather than persisted in a snapshot table.
+
+**Schema evolution after `0001_initial_schema.sql`:**
+*   `0002_add_web_page_source_type.sql` — adds `'web_page'` to `sources.source_type`.
+*   `0003_seed_default_sources.sql` — seeds 9 default sources (podcasts, newsletter, critic RSS, web pages).
+*   `0004_add_poster_path.sql` — adds `titles.poster_path` for thumbnails.
+*   `0005_add_provider_logo_path.sql` — adds `providers.logo_path` for service icons.
+*   `0006_add_watchlist_group_order.sql` / `0008_add_watchlist_global_order.sql` — introduces global custom drag-and-drop order (`watchlist_order`, replacing per-group order).
+*   `0007_add_preferred_providers.sql` — adds `preferred_providers` for auto-selecting streaming services.
+*   `0009_add_watchlist_view_preferences.sql` — adds `watchlist_view_preferences`.
+*   `0010_allow_half_star_ratings.sql` — changes `watchlist_items.user_rating` to `REAL` (`0.5`–`5.0` in `0.5` steps) while preserving `watchlist_order`.
+*   `0011_add_watchlist_share.sql` — adds `watchlist_shares` with unique unguessable share tokens.
+*   `0012_optimize_d1_indexes.sql` — drops low-selectivity `idx_availability_region_provider` and adds composite indexes on `availability`, `source_mentions`, and `watchlist_items`.
+*   `0013_multi_user_auth.sql` — adds `users` and `sessions`, scopes user-owned tables (`watchlist_items`, `watchlist_order`, `watchlist_view_preferences`, `watchlist_shares`, `preferred_providers`, `taste_preferences`) by `user_id` (backfilling existing rows to `owner-legacy`), keeps `sources`/`source_mentions` as shared ingestion tables, and adds `user_sources` and `user_mention_decisions`.
+*   `0014_email_otp_codes.sql` — adds `email_otp_codes` (storing SHA-256 hashes salted with normalized email, never plaintext codes).
+
+Baseline DDL (`migrations/0001_initial_schema.sql`):
 
 ```sql
 CREATE TABLE titles (
@@ -340,26 +371,46 @@ Seeded `providers` rows in `0001_initial_schema.sql`:
 
 ### API Surface
 
-All endpoints except `GET /health` require Cloudflare Access auth (`401` on missing/invalid JWT). All error responses use `{ error: string, code: 'UNAUTHORIZED' | 'VALIDATION_ERROR' | 'NOT_FOUND' | 'CONFLICT' | 'UPSTREAM_ERROR' | 'INTERNAL_ERROR' }`. All mutating requests (`POST`, `PATCH`, `DELETE`) enforce `Content-Type: application/json` (when a body is expected) and same-origin `Origin` header validation.
+Protected endpoints require an authenticated session (`401` on missing/expired session cookie, optional Cloudflare Access JWT assertion, or local-only dev bypass). Public endpoints are `GET /health`, `GET /api/auth/me`, `GET /api/auth/access-login` (protected at the edge by Cloudflare Access), `POST /api/auth/otp/request`, `POST /api/auth/otp/verify`, `POST /api/auth/signup` (retired `410`), `POST /api/auth/login`, `POST /api/auth/logout`, and `GET /api/shared/watchlist/:token`. All error responses use `{ error: string, code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'VALIDATION_ERROR' | 'NOT_FOUND' | 'CONFLICT' | 'UPSTREAM_ERROR' | 'INTERNAL_ERROR' }`. Mutating requests enforce same-origin `Origin` header validation and `Content-Type: application/json` when a body is present.
 
+**Health & Auth**
 *   `GET /health` — returns `200 { ok: true }`.
-*   `GET /api/providers` — returns `200 { providers: Provider[] }` for `WatchlistView` override dropdowns.
-*   `GET /api/watchlist?groupBy=service|end_date&sort=score|end_date|service&includeAddons=false&includeRentBuy=false&includeInactive=false` — defaults to `state IN ('queued', 'watching')` unless `includeInactive=true`. Returns `200 { groups: WatchlistGroup[] }` with computed `score`, `reasons[]`, `availability`, and season/movie metadata. Reads only from D1 with no external network calls.
-*   `GET /api/titles/search?q=<query>` — searches TMDB (`400` if `q.trim().length < 2`). Returns `200 { results: SearchResult[] }`.
-*   `GET /api/titles/:mediaType/:tmdbId/preview` — read-only TMDB fetch resolving US streaming providers and latest season completion date (`date_confidence`, `part_summary`) for `QuickAddModal` preview without writing to D1. Returns `200 { preview: TitlePreview }` (`400` invalid mediaType/id, `502` upstream error).
-*   `POST /api/watchlist` — body `{ tmdb_id, media_type, notes? }`; fetches TMDB details (`502` on upstream failure), upserts title/season/availability, and creates `watchlist_items` (`state = 'queued'`, `201`). If a row already exists for `title_id` with `state = 'dismissed'`, transitions it back to `state = 'queued'` (`200`); if already active, returns `409`.
-*   `PATCH /api/watchlist/:id` — updates `{ state?, user_rating?, notes?, provider_override_id? }`; `404` if missing, `200 { item }`.
+*   `GET /api/auth/me` — returns `200 { user: AuthUser | null, accessLoginEnabled: boolean }` without emitting `401`.
+*   `GET /api/auth/access-login` — verifies Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` or `CF_Authorization` cookie), restricts access to `OWNER_EMAIL` or existing `admin` users, issues a `curtaincall_session` cookie, and redirects to `/` (or `/?tab=settings` if no password is set).
+*   `POST /api/auth/otp/request` — sends a 6-digit passwordless sign-in/sign-up code via Cloudflare Email Sending (`503` if `EMAIL` binding is unset; `429` on 60s resend cooldown or 5/hour cap).
+*   `POST /api/auth/otp/verify` — verifies the 6-digit code (max 5 attempts, 10m TTL), creates the user + seeds default sources if new, and issues an HttpOnly session cookie.
+*   `POST /api/auth/signup` — retired (`410`); password signup replaced by email OTP verification.
+*   `POST /api/auth/login` — optional email + password sign-in (`PBKDF2-SHA256`), issuing an HttpOnly session cookie.
+*   `POST /api/auth/logout` — deletes the session row and clears `curtaincall_session` (`204`).
+*   `PATCH /api/auth/profile` — updates the signed-in user's `display_name`.
+*   `POST /api/auth/password` — sets or updates the signed-in user's optional password.
+
+**Public Sharing**
+*   `GET /api/shared/watchlist/:token` — read-only unauthenticated view of a user's shared Watchlist and Watched items (`404` on invalid token).
+*   `POST /api/watchlist/share` — creates or returns the current user's unguessable share token.
+*   `DELETE /api/watchlist/share` — revokes the current user's share link.
+
+**Providers, Watchlist & Ordering**
+*   `GET /api/providers` — returns `200 { providers: Provider[] }` for dropdowns and icons.
+*   `GET /api/preferred-providers` / `PUT /api/preferred-providers` — gets/replaces the user's ordered preferred streaming services.
+*   `GET /api/watchlist?groupBy=none|service|end_date&sort=custom|score|end_date|service&includeAddons=false&includeRentBuy=false&includeInactive=false` — reads only from D1 (no external calls), returning grouped items with computed `score`, `reasons[]`, `availability`, and season/movie metadata.
+*   `GET /api/titles/search?q=<query>` — searches TMDB (`400` if `q.trim().length < 2`).
+*   `GET /api/titles/:mediaType/:tmdbId/preview` — read-only TMDB fetch resolving US streaming providers and latest season completion date (`date_confidence`, `part_summary`) for `QuickAddModal` preview without writing to D1.
+*   `POST /api/watchlist` — fetches TMDB details, upserts title/season/availability, and creates a `watchlist_items` row (`state = 'queued'`, `201`), or reactivates a `dismissed` row (`200`).
+*   `PUT /api/watchlist/order` — saves the user's global drag-and-drop order in `watchlist_order`.
+*   `GET /api/watchlist/preferences` / `PUT /api/watchlist/preferences` — persists the user's last selected view settings (`group_by`, `sort_by`, `provider_filter`, `include_addons`, `include_inactive`).
+*   `PATCH /api/watchlist/:id` — updates `{ state?, user_rating?, notes?, provider_override_id? }` (half-star ratings `0.5`–`5.0`).
 *   `DELETE /api/watchlist/:id` — deletes item (`204`).
-*   `GET /api/inbox?status=pending` — lists `source_mentions` joined with title, season, availability, and deterministic score (`200 { items: InboxItem[] }`).
-*   `POST /api/inbox/:id/decision` — body `{ decision: 'approved' | 'dismissed' }`. Updates `source_mentions.review_status`. On `approved`, inserts `watchlist_items(state = 'queued')` if absent or transitions an existing `dismissed` row back to `queued` (idempotent `200` if already active). On `dismissed`, leaves any existing `watchlist_items` untouched.
-*   `GET /api/sources` — returns `200 { sources: Source[] }`.
-*   `POST /api/sources` — body `{ name, feed_url, source_type, trust_weight? }`; validates SSRF rules (`400` on invalid URL, `409` on duplicate URL, `201 { source }`).
-*   `PATCH /api/sources/:id` — updates `{ name?, trust_weight?, enabled? }` (`200 { source }`).
-*   `DELETE /api/sources/:id` — deletes source and cascades mentions (`204`).
-*   `GET /api/preferences` — returns `200 { seedTitles, genreLikes, genreAvoids, canonicalGenres }`.
-*   `POST /api/preferences` — for `genre_like` / `genre_avoid`, validates `value` against `TMDB_GENRES`; for `seed_title`, accepts `{ pref_type: 'seed_title', tmdb_id, media_type }`, fetches/upserts the title into `titles` (populating `genres_json`), and stores `titles.id` in `taste_preferences.value` (`201`).
-*   `DELETE /api/preferences/:id` — removes preference (`204`).
-*   `POST /api/admin/refresh` — authenticated via Cloudflare Access; runs `pollSourcesBatch(3)` + `refreshMediaBatch(6)` under `SubrequestBudget(25)` and returns `200 { feedsPolled, mentionsCreated, mediaRefreshed, subrequestsUsed }`.
+
+**Inbox, Sources, Taste & Admin**
+*   `GET /api/inbox?status=pending` — lists shared `source_mentions` joined with the user's `user_sources` subscriptions, `user_mention_decisions`, title/season/availability metadata, and deterministic score.
+*   `POST /api/inbox/:id/decision` — body `{ decision: 'approved' | 'dismissed' }`; writes to `user_mention_decisions`, and on `approved` inserts/reactivates `watchlist_items(state = 'queued')`.
+*   `GET /api/sources` — returns the user's subscribed sources (from `user_sources` joined with shared `sources`).
+*   `POST /api/sources` — validates SSRF rules (`400` invalid URL), upserts the shared `sources` row, and subscribes the user via `user_sources`.
+*   `PATCH /api/sources/:id` — updates the user's `user_sources` settings (`name?`, `trust_weight?`, `enabled?`).
+*   `DELETE /api/sources/:id` — unsubscribes the user from the source (`204`).
+*   `GET /api/preferences` / `POST /api/preferences` / `DELETE /api/preferences/:id` — manages per-user `seed_title`, `genre_like`, and `genre_avoid` rows.
+*   `POST /api/admin/refresh` — runs `pollSourcesBatch` + `refreshMediaBatch` under `SubrequestBudget(60)` and returns refresh counts.
 
 ## Alternatives Considered
 
@@ -430,16 +481,18 @@ All endpoints except `GET /health` require Cloudflare Access auth (`401` on miss
 *   **Season completion dates shift mid-season or stay unannounced:** Mitigated with explicit `date_confidence` labels, `part_summary`, and `last_checked_at` / `last_changed_at` timestamps.
 *   **Upstream outages erasing active availability:** Mitigated by separating error outcomes (`transient_error`, `rate_limited`, `schema_error`) from valid `ok`/`ok_empty` responses and requiring `MISS_REMOVAL_THRESHOLD = 3` consecutive misses before setting `sync_status = 'removed'`.
 *   **SSRF / XSS / XXE via user-supplied RSS URLs:** Mitigated by HTTPS/port-443 validation, IP-literal/localhost blocking, `redirect: 'manual'` (max 3 validated hops), `5s` timeout, streaming `1 MB` body cap, `<!DOCTYPE`/`<!ENTITY` rejection prior to parsing, HTML stripping, and `http:`/`https:` link validation.
-*   **Cloudflare Free-tier subrequest (50/invocation) and CPU limits:** Mitigated via hard `SubrequestBudget(25)` wrapper, bounded batch sizes (`refreshMediaBatch(6)`, `pollSourcesBatch(3, maxItems=10, maxTmdbLookups=5)`), `next_check_at` volatility scheduling, and `ETag`/`304`.
-*   **Scale limits:** Designed for ~150 watchlist items and ~15 RSS feeds for a single user (`$0/month` target on Cloudflare Free + D1 Free + TMDB free tier). Multi-user deployments would require commercial API licensing, tenant isolation, and background queues.
+*   **Cloudflare subrequest and CPU limits:** Mitigated via hard `SubrequestBudget(60)` wrapper, bounded batch sizes (`refreshMediaBatch(15)`, `pollSourcesBatch(6, maxItems=10, maxTmdbLookups=10)`), `next_check_at` volatility scheduling, and `ETag`/`304`.
+*   **Scale limits:** Built with shared ingestion (`sources`, `source_mentions`) and per-user data isolation (`user_id` scoping). Large-scale commercial multi-user deployments would require commercial API licensing and background queues.
 
 ## Non-Functional Requirements
 
-*   **Security & Privacy:** Private single-user deployment behind Cloudflare Access (`Cf-Access-Jwt-Assertion` verified via `jose` against Access JWKS). Fails closed if `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD` is missing. `ALLOW_LOCAL_DEV_AUTH=true` applies only on `localhost` / `127.0.0.1`. Server-side secrets (`TMDB_READ_TOKEN`, `CF_ACCESS_AUD`, `CF_ACCESS_TEAM_DOMAIN`) never reach the browser.
-*   **Performance & Cost:** `GET /api/watchlist` reads only from D1 with no external network calls. Scheduled refreshes enforce a hard budget of `<= 25` subrequests per invocation (including RSS fetches, season/movie refreshes, and live TMDB lookups).
-*   **Data Integrity & Rollback:** Additive SQL migrations in `migrations/`. Upstream errors never delete user watchlist rows, notes, or ratings.
+*   **Security & Privacy:** Multi-user sessions use `HttpOnly; SameSite=Lax; Secure` cookies storing SHA-256 hashes in D1. Email OTP codes are stored only as salted SHA-256 hashes (`email_otp_codes`) with rate limits and attempt caps. Optional passwords use `PBKDF2-SHA256` (100,000 iterations). Cloudflare Access RS256 JWT verification (`jose` against Access JWKS) protects `/api/auth/access-login` for admin/owner recovery. `ALLOW_LOCAL_DEV_AUTH=true` applies only on `localhost` / `127.0.0.1`. Server-side secrets (`TMDB_READ_TOKEN`) never reach the browser. Raw share tokens and secrets are never logged in telemetry.
+*   **Performance & Cost:** `GET /api/watchlist` reads only from D1 with no external network calls. All Worker D1 access is wrapped with `createInstrumentedD1` to emit `d1_perf_warning` logs on unexpected read/write/round-trip spikes, and `tests/d1-perf.test.ts` enforces `EXPLAIN QUERY PLAN` and parameter-chunk budgets (`<= 90` params per statement). Scheduled refreshes enforce a hard budget of `<= 60` subrequests per invocation (`0 */2 * * *`).
+*   **Data Integrity & Rollback:** Sequential SQL migrations in `migrations/` (`0001`–`0014`). Parent table rebuilds explicitly back up and restore cascading child tables (see `AGENTS.md`). Upstream errors never delete user watchlist rows, notes, or ratings.
 
-## Detailed Implementation Plan
+## Detailed Implementation Plan (Historical V1 Scaffold)
+
+> **Status:** Completed. Phases 1–4 below record the original V1 build plan. Subsequent additions (multi-user auth, Email OTP, shared ingestion, Watched view, half-star ratings, custom ordering, preferred providers, view preferences, public sharing, PWA, D1 perf guardrails, and Pulumi IaC) are reflected in the architecture, schema evolution, and API sections above.
 
 All V1 work targets **Cloudflare Workers + D1 + Cron Triggers + Static Assets**, **Hono**, **React + Vite (TypeScript)**, **`fast-xml-parser`**, **`jose`**, and **Vitest + `@cloudflare/vitest-pool-workers`**. Execute in four ordered phases; each phase must pass its checkpoint before starting the next.
 
@@ -558,14 +611,15 @@ All V1 work targets **Cloudflare Workers + D1 + Cron Triggers + Static Assets**,
 
 ### Verification Plan
 
-*   **Compilation / Build:** `npm run build` (`typecheck:worker` + `typecheck:ui` + Vite UI bundle into `dist/` + `wrangler deploy --dry-run`).
-*   **Unit & Integration Tests:** `npm test` (Vitest + `@cloudflare/vitest-pool-workers`; zero live network calls in CI).
-*   **Static Analysis & Linting:** `npm run lint` (ESLint flat config + `typescript-eslint`).
+*   **Compilation / Build:** `npm run build` (`typecheck:worker` + `typecheck:ui` + `typecheck:e2e` + Vite UI bundle into `dist/` + `wrangler deploy --dry-run`), plus `npm run typecheck:infra` for `infra/`.
+*   **Unit, Integration & D1 Perf Tests:** `npm test` (Vitest + `@cloudflare/vitest-pool-workers` including `tests/d1-perf.test.ts`; zero live network calls in CI). Use `npm run test:perf` to iterate on D1 budgets.
+*   **UI E2E Tests:** `npm run test:ui` (Playwright across desktop & mobile viewports, capturing screenshots, videos, and traces).
+*   **Static Analysis & Linting:** `npm run lint` (ESLint flat config + `typescript-eslint`, including `infra/src`, plus static D1/migration guardrails via `npm run lint:d1`).
 *   **Manual Smoke Check (Post-Deploy):**
-    1. Verify unauthenticated `GET /api/watchlist` returns `401` and `GET /health` returns `200`.
-    2. Quick-add one ongoing weekly series, one complete series, one split-season series, and one movie via preview; verify US service tier badge, `availability_scope`, `date_confidence`, and `last_checked_at`.
-    3. Seed one RSS feed in `SettingsView`, trigger `POST /api/admin/refresh`, and confirm candidate appears in `InboxView` with sanitized snippet and outbound link; approve and dismiss.
-    4. Toggle `groupBy=service`, `groupBy=end_date`, `includeAddons`, and sort across `score`, `end_date`, and `service`.
+    1. Verify unauthenticated `GET /api/watchlist` returns `401`, `GET /api/auth/me` returns `200 { user: null, accessLoginEnabled: true }`, and `GET /health` returns `200`.
+    2. Sign in via email OTP (`/api/auth/otp/request` + `/api/auth/otp/verify`) or owner Access login (`/api/auth/access-login`).
+    3. Quick-add one ongoing weekly series, one complete series, one split-season series, and one movie via preview; verify US service tier badge, `availability_scope`, `date_confidence`, and `last_checked_at`.
+    4. Toggle `groupBy=none|service|end_date`, `includeAddons`, and sort across `custom`, `score`, `end_date`, and `service`; confirm Watched tab separation and read-only `/share/:token` link.
 
 --------------------------------------------------------------------------------
 

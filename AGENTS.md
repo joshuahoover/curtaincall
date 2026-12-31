@@ -32,6 +32,13 @@ CurtainCall runs on **Cloudflare Workers + D1 (SQLite)**. D1 is single-threaded 
    - Use `getRepo(c)` in `src/api/routes.ts` (backed by `createInstrumentedD1` in `src/db/instrumented-db.ts`) and keep `scheduled()` instrumented in `src/index.ts` so unexpected read/write/round-trip spikes emit structured `d1_perf_warning` logs in Cloudflare Workers Logs & Traces.
    - Never log raw share tokens or secrets in telemetry.
 
+7. **Keep project documentation in sync with code changes.**
+   - Whenever you change features, API endpoints, auth/email flows, database schema/migrations, scheduled jobs/budgets, UI views/PWA assets, or infrastructure/deployment config, update the affected docs in the same PR/commit:
+     - `README.md` — overview, stack, setup/secrets, deployment, and verification commands.
+     - `docs/designs/curtaincall.md` — architecture, auth, schema/migrations, API surface, scoring/grouping/refresh rules, and current behavior.
+     - `docs/infrastructure.md` — Wrangler bindings/vars, Pulumi resources, Access paths, GitHub Actions workflows, and required secrets.
+   - Historical ideation briefs (such as `docs/designs/concepts_brief.md`) do not need to be rewritten for routine changes.
+
 ## Required Verification Before Merging
 
 Run all of the following locally (and ensure CI is green):
@@ -46,3 +53,4 @@ If you add a new API endpoint, repository query, or background job:
 - Add it to `tests/d1-perf.test.ts` (using `createTestD1Guard` + `auditExecutedQueryPlans` + `checkBudgetFailures`) to verify its real `EXPLAIN QUERY PLAN`, bound-parameter count, `rows_read`, `rows_written`, and round-trip budget under realistic scale.
 - Run `npm run test:perf` to iterate quickly on D1 budgets.
 - If you change UI data-fetching behavior, run `npm run test:ui` (Playwright) and verify the request-count test in `e2e/watchlist.spec.ts`.
+- Confirm any affected documentation (`README.md`, `docs/designs/curtaincall.md`, `docs/infrastructure.md`) reflects your changes.
