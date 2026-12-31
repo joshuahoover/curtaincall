@@ -62,14 +62,19 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
 
     env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+      OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
+      CF_SHARED_ZONE_ID: ${{ secrets.CF_SHARED_ZONE_ID }}
+      CF_ONE_TIME_PIN_IDP_ID: ${{ secrets.CF_ONE_TIME_PIN_IDP_ID }}
+      CF_ACCESS_HOSTNAMES: ${{ secrets.CF_ACCESS_HOSTNAMES }}
       # Workaround for Pulumi CLI >= 3.256 + Cloudflare R2 S3 checksum header incompatibility
       AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
 
@@ -82,23 +87,75 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           missing=()
-          for var in CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PULUMI_CONFIG_PASSPHRASE; do
+          for var in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PULUMI_CONFIG_PASSPHRASE OWNER_EMAIL CF_SHARED_ZONE_ID CF_ONE_TIME_PIN_IDP_ID; do
             if [ -z "${!var:-}" ]; then
               missing+=("$var")
             fi
           done
           if [ ${#missing[@]} -gt 0 ]; then
-            if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
-              echo "::notice::Skipping Pulumi Preview on Dependabot PR because Dependabot secrets are not configured (${missing[*]}). Typecheck Pulumi Program already passed; add Dependabot secrets in repository settings if you want live previews on Dependabot PRs."
+            if [ "$EVENT_NAME" = "pull_request" ] && { [ "$IS_FORK_PR" = "true" ] || [ "$ACTOR" = "dependabot[bot]" ]; }; then
+              echo "::notice::Skipping live Pulumi Preview for ${ACTOR} PR (secrets unavailable on fork/Dependabot PRs: ${missing[*]}). Typecheck Pulumi Program already passed."
               echo "has_secrets=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "::error::Missing required GitHub Secrets for Pulumi R2 backend: ${missing[*]} (map R2_ACCESS_KEY_ID -> AWS_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY -> AWS_SECRET_ACCESS_KEY). See docs/infrastructure.md for one-time bootstrap instructions."
+            echo "::error::Missing required GitHub Secrets for Pulumi R2 backend: ${missing[*]}. See docs/infrastructure.md."
             exit 1
           fi
           echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+
+      - name: Inject production Pulumi stack config
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = "infra/Pulumi.prod.yaml";
+            let yaml = fs.readFileSync(file, "utf8");
+            const replaceRequired = (pattern, replacement, label) => {
+              if (!pattern.test(yaml)) {
+                throw new Error(`Could not find ${label} in ${file}`);
+              }
+              yaml = yaml.replace(pattern, replacement);
+            };
+            replaceRequired(
+              /curtaincall-infra:accountId:\s*.*/,
+              `curtaincall-infra:accountId: ${process.env.CLOUDFLARE_ACCOUNT_ID}`,
+              "accountId",
+            );
+            replaceRequired(
+              /curtaincall-infra:ownerEmail:\s*.*/,
+              `curtaincall-infra:ownerEmail: ${process.env.OWNER_EMAIL}`,
+              "ownerEmail",
+            );
+            replaceRequired(
+              /curtaincall-infra:sharedZoneId:\s*.*/,
+              `curtaincall-infra:sharedZoneId: ${process.env.CF_SHARED_ZONE_ID}`,
+              "sharedZoneId",
+            );
+            replaceRequired(
+              /curtaincall-infra:oneTimePinIdpId:\s*.*/,
+              `curtaincall-infra:oneTimePinIdpId: ${process.env.CF_ONE_TIME_PIN_IDP_ID}`,
+              "oneTimePinIdpId",
+            );
+            const hostnames = (process.env.CF_ACCESS_HOSTNAMES || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (hostnames.length > 0) {
+              const block = [
+                "  curtaincall-infra:accessHostnames:",
+                ...hostnames.map((h) => `    - ${h}`),
+              ].join("\n");
+              replaceRequired(
+                /  curtaincall-infra:accessHostnames:\n(?:    - .*\n)+/,
+                `${block}\n`,
+                "accessHostnames",
+              );
+            }
+            fs.writeFileSync(file, yaml);
+          '
 
       - name: Setup Node.js
         if: steps.check_secrets.outputs.has_secrets == 'true'
@@ -117,16 +174,20 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.command == 'bootstrap'
         env:
           SKIP_NPM_CI: "1"
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_ACCESS_MAIN_APP_ID: ${{ secrets.CF_ACCESS_MAIN_APP_ID }}
+          CF_ACCESS_SHARE_APP_ID: ${{ secrets.CF_ACCESS_SHARE_APP_ID }}
+          CF_ACCESS_PWA_APP_ID: ${{ secrets.CF_ACCESS_PWA_APP_ID }}
+          CF_ACCESS_ALLOW_OWNER_POLICY_ID: ${{ secrets.CF_ACCESS_ALLOW_OWNER_POLICY_ID }}
+          CF_ACCESS_BYPASS_SHARE_POLICY_ID: ${{ secrets.CF_ACCESS_BYPASS_SHARE_POLICY_ID }}
+          CF_ACCESS_BYPASS_PWA_POLICY_ID: ${{ secrets.CF_ACCESS_BYPASS_PWA_POLICY_ID }}
         run: |
           curl -fsSL https://get.pulumi.com | sh
           export PATH="$HOME/.pulumi/bin:$PATH"
           ./infra/scripts/bootstrap-and-import.sh
           if ! git diff --quiet infra/Pulumi.prod.yaml; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add infra/Pulumi.prod.yaml
-            git commit -m "chore(infra): record Pulumi prod stack encryptionsalt [skip ci]"
-            git push origin HEAD:main
+            echo "::notice::Pulumi bootstrap updated infra/Pulumi.prod.yaml (e.g. encryptionsalt). Review and commit the non-secret salt via a pull request."
           fi
 
       - name: Pulumi Preview (Pull Request)
@@ -136,7 +197,7 @@ jobs:
           command: preview
           stack-name: prod
           work-dir: infra
-          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
           diff: true
           comment-on-pr: ${{ github.actor != 'dependabot[bot]' }}
           comment-on-summary: true
@@ -149,7 +210,7 @@ jobs:
           command: up
           stack-name: prod
           work-dir: infra
-          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
           diff: true
           comment-on-summary: true
 
@@ -160,6 +221,6 @@ jobs:
           command: ${{ inputs.command }}
           stack-name: prod
           work-dir: infra
-          cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+          cloud-url: s3://curtaincall-pulumi-state?endpoint=${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
           diff: true
           comment-on-summary: true

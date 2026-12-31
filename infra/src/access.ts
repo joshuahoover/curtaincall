@@ -34,8 +34,7 @@ function buildPublicDestinations(
 
 /**
  * Manages CurtainCall's Cloudflare Zero Trust Access policies and self-hosted
- * applications across all production hostnames (`curtaincall.joshuahoover.com`,
- * `curtaincall.jhoover.workers.dev`, `curtaincall.us`, `www.curtaincall.us`).
+ * applications across all configured production hostnames (`accessHostnames`).
  *
  * CurtainCall uses app-level multi-user session authentication with public sign-up
  * on all normal routes. The protected `CurtainCall` Access application (`mainApp`,

@@ -55,7 +55,7 @@ See the full architecture and specification in [docs/designs/curtaincall.md](./d
 ## Deployment & Infrastructure as Code
 
 All Cloudflare infrastructure is codified across:
-- **`wrangler.toml`** — Worker runtime, D1 binding (`DB`), Static Assets (`ASSETS`), Email Sending binding (`EMAIL`), Cron schedule (`0 */2 * * *`), Custom Domains (`curtaincall.joshuahoover.com`, `curtaincall.us`, `www.curtaincall.us`), Observability (Logs & Traces), non-secret `[vars]` (`OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `EMAIL_FROM`), and required secret names (`[secrets]`).
+- **`wrangler.toml`** — Worker runtime, D1 binding (`DB`), Static Assets (`ASSETS`), Email Sending binding (`EMAIL`), Cron schedule (`0 */2 * * *`), Custom Domains (`curtaincall.us`, `www.curtaincall.us`, plus optional `EXTRA_CUSTOM_DOMAINS` injected at deploy time), Observability (Logs & Traces), `[vars]` placeholders (`OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `EMAIL_FROM`), and required secret names (`[secrets]`).
 - **`infra/` (Pulumi TypeScript)** — D1 database resource, `curtaincall.us` zone & hardened TLS settings, and all 3 Cloudflare Zero Trust Access applications & policies (state stored in Cloudflare R2).
 - **`.github/workflows/ci.yml`, `deploy.yml`, & `infra.yml`** — Automated PR checks (lint, tests, build, Playwright E2E), Pulumi previews, and `main` deploys.
 - **`.github/dependabot.yml`** — Weekly grouped dependency updates with cooldowns across root npm, `infra/`, and GitHub Actions.
@@ -70,7 +70,7 @@ Manual Worker deployment (for local/emergency deploys):
    npm run db:migrate:remote
    ```
 
-2. Ensure the Worker secret is set (non-secret `OWNER_EMAIL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `EMAIL_FROM` live in `wrangler.toml` `[vars]`; never enable `ALLOW_LOCAL_DEV_AUTH` in production):
+2. Ensure the Worker secret is set (replace the placeholder `[vars]` in `wrangler.toml` with your own values or pass `--var` flags; never enable `ALLOW_LOCAL_DEV_AUTH` in production):
 
    ```bash
    npx wrangler secret put TMDB_READ_TOKEN
@@ -100,3 +100,7 @@ Manual Worker deployment (for local/emergency deploys):
 - This product uses the [TMDB API](https://www.themoviedb.org/) but is not endorsed or certified by TMDB.
 - US streaming watch provider availability data is powered by [JustWatch](https://www.justwatch.com/) via TMDB.
 - Personal/non-commercial use only under TMDB's free API terms.
+
+## License
+
+Source code is licensed under the [MIT License](./LICENSE). The MIT license applies only to this repository's source code; anyone deploying or redistributing an instance must provide their own TMDB API token and comply with TMDB, JustWatch, and any configured feed/source terms of service.

@@ -7,7 +7,7 @@ import { deriveDefaultDisplayName, hashSessionToken, normalizeEmail } from './pa
 
 export const SESSION_COOKIE_NAME = 'curtaincall_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
-export const DEFAULT_OWNER_EMAIL = 'j@joshuahoover.com';
+export const DEFAULT_OWNER_EMAIL = 'owner@example.com';
 
 export interface JwtClaims {
   email: string;

@@ -423,7 +423,7 @@ function createInitialState(): MockApiState {
 
   const defaultAdmin: AuthUser = {
     id: 'owner-legacy',
-    email: 'j@joshuahoover.com',
+    email: 'owner@example.com',
     displayName: 'Joshua',
     role: 'admin',
     hasPassword: true,

@@ -5,5 +5,5 @@ runtime:
   options:
     packagemanager: npm
 main: src/index.ts
-backend:
-  url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
+# Configure the R2 backend URL via `pulumi login` or CI `cloud-url`:
+#   s3://curtaincall-pulumi-state?endpoint=<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true

@@ -49,7 +49,7 @@ function makeTestEnv(db: D1Database): Env {
     CF_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
     CF_ACCESS_AUD: 'aud-123',
     ALLOW_LOCAL_DEV_AUTH: 'false',
-    OWNER_EMAIL: 'j@joshuahoover.com',
+    OWNER_EMAIL: 'owner@example.com',
   };
 }
 
@@ -66,7 +66,7 @@ describe('D1 Performance & Query Plan Guardrails (Miniflare D1)', () => {
 
   const app = createApp({
     jwtVerifier: async (token) =>
-      token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
+      token === 'valid-jwt' ? { email: 'owner@example.com', sub: 'owner-sub' } : null,
     now: () => new Date('2026-12-27T12:00:00Z'),
   });
 

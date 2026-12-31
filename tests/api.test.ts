@@ -39,7 +39,7 @@ function makeTestEnv(overrides: Partial<Env> = {}): Env {
     CF_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
     CF_ACCESS_AUD: 'aud-123',
     ALLOW_LOCAL_DEV_AUTH: 'false',
-    OWNER_EMAIL: 'j@joshuahoover.com',
+    OWNER_EMAIL: 'owner@example.com',
     ...overrides,
   };
 }
@@ -81,7 +81,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     createRss: () =>
       new RssSourceAdapter(async () => new Response(rssPodcastXml, { status: 200 })),
     jwtVerifier: async (token) =>
-      token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
+      token === 'valid-jwt' ? { email: 'owner@example.com', sub: 'owner-sub' } : null,
     now: () => new Date('2026-12-26T12:00:00Z'),
   });
 
@@ -1164,7 +1164,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
         sentEmails.push(msg);
       },
       jwtVerifier: async (token) =>
-        token === 'valid-jwt' ? { email: 'j@joshuahoover.com', sub: 'owner-sub' } : null,
+        token === 'valid-jwt' ? { email: 'owner@example.com', sub: 'owner-sub' } : null,
       now: () => currentNow,
     });
 
@@ -1512,7 +1512,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
       createRss: () =>
         new RssSourceAdapter(async () => new Response(rssPodcastXml, { status: 200 })),
       jwtVerifier: async (token) => {
-        if (token === 'owner-jwt') return { email: 'j@joshuahoover.com', sub: 'owner-sub' };
+        if (token === 'owner-jwt') return { email: 'owner@example.com', sub: 'owner-sub' };
         if (token === 'stranger-jwt') return { email: 'stranger@example.com', sub: 'stranger-sub' };
         return null;
       },
@@ -1580,7 +1580,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
     const setPwJson = (await setPwRes.json()) as {
       user: { email: string; role: string; hasPassword: boolean };
     };
-    expect(setPwJson.user.email).toBe('j@joshuahoover.com');
+    expect(setPwJson.user.email).toBe('owner@example.com');
     expect(setPwJson.user.role).toBe('admin');
     expect(setPwJson.user.hasPassword).toBe(true);
 
@@ -1590,7 +1590,7 @@ describe('API Routes & Auth (Miniflare D1)', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
         body: JSON.stringify({
-          email: 'j@joshuahoover.com',
+          email: 'owner@example.com',
           password: 'owner-phone-password',
         }),
       }),

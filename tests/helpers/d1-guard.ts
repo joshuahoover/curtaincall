@@ -289,7 +289,7 @@ export async function seedScaledDataset(
         `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
          VALUES (?, ?, 'Perf User', NULL, 'admin', ?, ?)`,
       )
-      .bind(userId, userId === 'owner-legacy' ? 'j@joshuahoover.com' : `${userId}@example.com`, nowIso, nowIso),
+      .bind(userId, userId === 'owner-legacy' ? 'owner@example.com' : `${userId}@example.com`, nowIso, nowIso),
   );
 
   const sourceId = 'perf-source-1';

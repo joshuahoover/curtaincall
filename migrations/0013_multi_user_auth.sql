@@ -28,8 +28,8 @@ CREATE TABLE users (
 INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
 VALUES (
   'owner-legacy',
-  'j@joshuahoover.com',
-  'Joshua',
+  'owner@example.com',
+  'Owner',
   NULL,
   'admin',
   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),

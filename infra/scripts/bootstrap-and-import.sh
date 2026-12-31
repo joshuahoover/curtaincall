@@ -24,22 +24,36 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INFRA_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-ACCOUNT_ID="a7d0070447e36be30282cae818cdb3d3"
-STATE_BUCKET="curtaincall-pulumi-state"
+ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
+STATE_BUCKET="${PULUMI_STATE_BUCKET:-curtaincall-pulumi-state}"
 BACKEND_URL="s3://${STATE_BUCKET}?endpoint=${ACCOUNT_ID}.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true"
-STACK_NAME="prod"
+STACK_NAME="${PULUMI_STACK_NAME:-prod}"
 
-# Existing live Cloudflare resource IDs
-D1_DATABASE_ID="2b8086fb-de93-4408-87e1-571d19e5fe2e"
-ZONE_ID="998a92b2eaa45f08ea5f244b7ccf888d"
-MAIN_APP_ID="b76bd773-2dd2-4616-ba7f-c55c87b46486"
-SHARE_APP_ID="dd736319-4f74-417f-bd05-3e1142f7305a"
-PWA_APP_ID="c55eeecd-46dd-4a4c-ae29-caf0caaee365"
-ALLOW_OWNER_POLICY_ID="443959aa-0674-4c4d-a7e3-e8ff4c9a13a9"
-BYPASS_SHARE_POLICY_ID="bb83f09a-fd27-4703-986f-8466fd3761b8"
-BYPASS_PWA_POLICY_ID="91a64072-3f30-4d84-91a7-8a7c97563ced"
+# Existing live Cloudflare resource IDs (supply via environment variables)
+D1_DATABASE_ID="${CF_D1_DATABASE_ID:-}"
+ZONE_ID="${CF_ZONE_ID:-}"
+MAIN_APP_ID="${CF_ACCESS_MAIN_APP_ID:-}"
+SHARE_APP_ID="${CF_ACCESS_SHARE_APP_ID:-}"
+PWA_APP_ID="${CF_ACCESS_PWA_APP_ID:-}"
+ALLOW_OWNER_POLICY_ID="${CF_ACCESS_ALLOW_OWNER_POLICY_ID:-}"
+BYPASS_SHARE_POLICY_ID="${CF_ACCESS_BYPASS_SHARE_POLICY_ID:-}"
+BYPASS_PWA_POLICY_ID="${CF_ACCESS_BYPASS_PWA_POLICY_ID:-}"
+OWNER_EMAIL="${OWNER_EMAIL:-owner@example.com}"
 
-for var in CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PULUMI_CONFIG_PASSPHRASE; do
+for var in \
+  CLOUDFLARE_API_TOKEN \
+  AWS_ACCESS_KEY_ID \
+  AWS_SECRET_ACCESS_KEY \
+  PULUMI_CONFIG_PASSPHRASE \
+  CLOUDFLARE_ACCOUNT_ID \
+  CF_D1_DATABASE_ID \
+  CF_ZONE_ID \
+  CF_ACCESS_MAIN_APP_ID \
+  CF_ACCESS_SHARE_APP_ID \
+  CF_ACCESS_PWA_APP_ID \
+  CF_ACCESS_ALLOW_OWNER_POLICY_ID \
+  CF_ACCESS_BYPASS_SHARE_POLICY_ID \
+  CF_ACCESS_BYPASS_PWA_POLICY_ID; do
   if [ -z "${!var:-}" ]; then
     echo "Error: required environment variable ${var} is not set." >&2
     exit 1
@@ -99,7 +113,7 @@ make_policy_reusable() {
 }
 
 echo "==> 2. Converting legacy app-scoped Access policies to reusable policies..."
-make_policy_reusable "${MAIN_APP_ID}" "${ALLOW_OWNER_POLICY_ID}" "Allow j@joshuahoover.com"
+make_policy_reusable "${MAIN_APP_ID}" "${ALLOW_OWNER_POLICY_ID}" "Allow ${OWNER_EMAIL}"
 make_policy_reusable "${SHARE_APP_ID}" "${BYPASS_SHARE_POLICY_ID}" "Bypass for shared watchlist"
 
 cd "${INFRA_DIR}"
