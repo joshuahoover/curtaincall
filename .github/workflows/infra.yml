@@ -78,6 +78,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verify required secrets are configured
+        id: check_secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
         run: |
           missing=()
           for var in CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY PULUMI_CONFIG_PASSPHRASE; do
@@ -86,11 +90,18 @@ jobs:
             fi
           done
           if [ ${#missing[@]} -gt 0 ]; then
+            if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
+              echo "::notice::Skipping Pulumi Preview on Dependabot PR because Dependabot secrets are not configured (${missing[*]}). Typecheck Pulumi Program already passed; add Dependabot secrets in repository settings if you want live previews on Dependabot PRs."
+              echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "::error::Missing required GitHub Secrets for Pulumi R2 backend: ${missing[*]} (map R2_ACCESS_KEY_ID -> AWS_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY -> AWS_SECRET_ACCESS_KEY). See docs/infrastructure.md for one-time bootstrap instructions."
             exit 1
           fi
+          echo "has_secrets=true" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
+        if: steps.check_secrets.outputs.has_secrets == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -98,6 +109,7 @@ jobs:
           cache-dependency-path: infra/package-lock.json
 
       - name: Install infra dependencies
+        if: steps.check_secrets.outputs.has_secrets == 'true'
         working-directory: infra
         run: npm ci
 
@@ -118,7 +130,7 @@ jobs:
           fi
 
       - name: Pulumi Preview (Pull Request)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.check_secrets.outputs.has_secrets == 'true'
         uses: pulumi/actions@v7
         with:
           command: preview
@@ -126,7 +138,7 @@ jobs:
           work-dir: infra
           cloud-url: s3://curtaincall-pulumi-state?endpoint=a7d0070447e36be30282cae818cdb3d3.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true
           diff: true
-          comment-on-pr: true
+          comment-on-pr: ${{ github.actor != 'dependabot[bot]' }}
           comment-on-summary: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
