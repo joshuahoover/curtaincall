@@ -119,13 +119,241 @@ export function sanitizeItemUrl(rawUrl: unknown): string | null {
   }
 }
 
+const SCRIPT_STYLE_TAGS = new Set(['script', 'style']);
+const BOILERPLATE_TAGS = new Set([
+  'script',
+  'style',
+  'noscript',
+  'svg',
+  'nav',
+  'footer',
+  'aside',
+  'form',
+]);
+const TITLE_TAGS = new Set(['title']);
+const ARTICLE_TAGS = new Set(['article']);
+const MAIN_TAGS = new Set(['main']);
+const EMPHASIS_TAGS = new Set(['em', 'i', 'cite']);
+const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4']);
+
+function isAsciiWhitespace(ch: number): boolean {
+  return ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12;
+}
+
+function isTagNameChar(ch: number): boolean {
+  return (
+    (ch >= 97 && ch <= 122) || // a-z
+    (ch >= 65 && ch <= 90) || // A-Z
+    (ch >= 48 && ch <= 57) // 0-9
+  );
+}
+
+function readOpeningTagName(
+  html: string,
+  ltIndex: number,
+): { name: string; nameEnd: number } | null {
+  let i = ltIndex + 1;
+  if (i >= html.length || !isTagNameChar(html.charCodeAt(i))) return null;
+  const start = i;
+  while (i < html.length && isTagNameChar(html.charCodeAt(i))) {
+    i++;
+  }
+  const next = i < html.length ? html.charCodeAt(i) : -1;
+  if (next !== -1 && next !== 62 /* > */ && next !== 47 /* / */ && !isAsciiWhitespace(next)) {
+    return null;
+  }
+  return { name: html.slice(start, i).toLowerCase(), nameEnd: i };
+}
+
+function findClosingTag(
+  lowerHtml: string,
+  tagName: string,
+  fromIndex: number,
+): { start: number; end: number } | null {
+  const needle = `</${tagName}`;
+  let searchPos = fromIndex;
+  while (searchPos < lowerHtml.length) {
+    const idx = lowerHtml.indexOf(needle, searchPos);
+    if (idx === -1) return null;
+    const after = idx + needle.length;
+    const nextCh = after < lowerHtml.length ? lowerHtml.charCodeAt(after) : -1;
+    if (nextCh === 62 /* > */ || isAsciiWhitespace(nextCh)) {
+      const gt = lowerHtml.indexOf('>', after);
+      if (gt === -1) return null;
+      return { start: idx, end: gt + 1 };
+    }
+    searchPos = after;
+  }
+  return null;
+}
+
+function stripHtmlCommentsLinear(html: string): string {
+  let pos = 0;
+  let result = '';
+  while (pos < html.length) {
+    const start = html.indexOf('<!--', pos);
+    if (start === -1) {
+      result += html.slice(pos);
+      break;
+    }
+    result += html.slice(pos, start);
+    result += ' ';
+    const end = html.indexOf('-->', start + 4);
+    if (end === -1) break;
+    pos = end + 3;
+  }
+  return result;
+}
+
+function removeElementsByTagNames(html: string, tagNames: ReadonlySet<string>): string {
+  const lower = html.toLowerCase();
+  const missingClose = new Set<string>();
+  let pos = 0;
+  let result = '';
+
+  while (pos < html.length) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) {
+      result += html.slice(pos);
+      break;
+    }
+    result += html.slice(pos, lt);
+
+    const parsed = readOpeningTagName(html, lt);
+    if (!parsed || !tagNames.has(parsed.name)) {
+      result += '<';
+      pos = lt + 1;
+      continue;
+    }
+
+    const gt = html.indexOf('>', parsed.nameEnd);
+    if (gt === -1) {
+      result += ' ';
+      break;
+    }
+
+    // Self-closing tag (e.g. <svg ... />)
+    if (html.charCodeAt(gt - 1) === 47 /* / */) {
+      result += ' ';
+      pos = gt + 1;
+      continue;
+    }
+
+    if (missingClose.has(parsed.name)) {
+      result += ' ';
+      pos = gt + 1;
+      continue;
+    }
+
+    const close = findClosingTag(lower, parsed.name, gt + 1);
+    if (!close) {
+      missingClose.add(parsed.name);
+      result += ' ';
+      pos = gt + 1;
+      continue;
+    }
+
+    result += ' ';
+    pos = close.end;
+  }
+
+  return result;
+}
+
+function extractElementsByTagNames(
+  html: string,
+  tagNames: ReadonlySet<string>,
+  firstOnly = false,
+): string[] {
+  const lower = html.toLowerCase();
+  const missingClose = new Set<string>();
+  const matches: string[] = [];
+  let pos = 0;
+
+  while (pos < html.length) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) break;
+
+    const parsed = readOpeningTagName(html, lt);
+    if (!parsed || !tagNames.has(parsed.name)) {
+      pos = lt + 1;
+      continue;
+    }
+
+    const gt = html.indexOf('>', parsed.nameEnd);
+    if (gt === -1) break;
+
+    if (html.charCodeAt(gt - 1) === 47 /* / */) {
+      pos = gt + 1;
+      continue;
+    }
+
+    if (missingClose.has(parsed.name)) {
+      pos = gt + 1;
+      continue;
+    }
+
+    const close = findClosingTag(lower, parsed.name, gt + 1);
+    if (!close) {
+      missingClose.add(parsed.name);
+      pos = gt + 1;
+      continue;
+    }
+
+    matches.push(html.slice(gt + 1, close.start));
+    if (firstOnly) break;
+    pos = close.end;
+  }
+
+  return matches;
+}
+
+function extractFirstTimeDatetime(html: string): string {
+  const lower = html.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const lt = lower.indexOf('<time', pos);
+    if (lt === -1) return '';
+    const after = lt + 5;
+    const nextCh = after < lower.length ? lower.charCodeAt(after) : -1;
+    if (!isAsciiWhitespace(nextCh)) {
+      pos = after;
+      continue;
+    }
+    const gt = html.indexOf('>', after);
+    if (gt === -1) return '';
+    const dt = getHtmlAttr(html.slice(lt, gt + 1), 'datetime');
+    if (dt !== null) return dt;
+    pos = gt + 1;
+  }
+  return '';
+}
+
+function stripTagsLinear(html: string): string {
+  let pos = 0;
+  let result = '';
+  while (pos < html.length) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) {
+      result += html.slice(pos);
+      break;
+    }
+    result += html.slice(pos, lt);
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) {
+      // Unclosed '<': emit literally and advance so we never re-scan O(N^2)
+      result += html.slice(lt);
+      break;
+    }
+    result += ' ';
+    pos = gt + 1;
+  }
+  return result;
+}
+
 export function stripHtml(input: string): string {
-  return input
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const withoutScripts = removeElementsByTagNames(input, SCRIPT_STYLE_TAGS);
+  return stripTagsLinear(withoutScripts).replace(/\s+/g, ' ').trim();
 }
 
 export function truncateAttribution(text: string): string {
@@ -273,8 +501,8 @@ export function parseWebPageHtml(
   const meta = extractMetaMap(htmlText);
   const canonicalUrl = extractCanonicalUrl(htmlText, pageUrl);
 
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(htmlText);
-  const rawHtmlTitle = titleMatch ? decodeHtmlEntities(stripHtml(titleMatch[1] ?? '')) : '';
+  const titleInner = extractElementsByTagNames(htmlText, TITLE_TAGS, true)[0];
+  const rawHtmlTitle = titleInner !== undefined ? decodeHtmlEntities(stripHtml(titleInner)) : '';
   const ogTitle = meta.get('og:title') ?? '';
   let hostnameFallback = canonicalUrl;
   try {
@@ -286,31 +514,26 @@ export function parseWebPageHtml(
 
   const metaDesc = meta.get('og:description') ?? meta.get('description') ?? '';
 
-  const timeMatch = /<time\b[^>]*\bdatetime\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(htmlText);
   const publishedRaw =
     meta.get('article:published_time') ??
     meta.get('pubdate') ??
     meta.get('date') ??
-    (timeMatch?.[1] ?? timeMatch?.[2] ?? '').trim();
+    extractFirstTimeDatetime(htmlText).trim();
   const parsedDate = publishedRaw ? new Date(publishedRaw) : null;
   const publishedAt =
     parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : null;
 
-  // Remove comments and non-content boilerplate blocks
-  const cleanedHtml = htmlText
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|svg|nav|footer|aside|form)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  // Remove comments and non-content boilerplate blocks in linear time
+  const cleanedHtml = removeElementsByTagNames(stripHtmlCommentsLinear(htmlText), BOILERPLATE_TAGS);
 
   // Prefer <main> or <article> sections if present
-  const articleMatches = [...cleanedHtml.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map(
-    (m) => m[1] ?? '',
-  );
-  const mainMatch = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(cleanedHtml);
+  const articleMatches = extractElementsByTagNames(cleanedHtml, ARTICLE_TAGS);
+  const mainInner = extractElementsByTagNames(cleanedHtml, MAIN_TAGS, true)[0];
   const contentHtml =
     articleMatches.length > 0
       ? articleMatches.join('\n')
-      : mainMatch
-        ? (mainMatch[1] ?? cleanedHtml)
+      : mainInner !== undefined
+        ? mainInner
         : cleanedHtml;
 
   const bodyText = decodeHtmlEntities(stripHtml(contentHtml));
@@ -326,18 +549,14 @@ export function parseWebPageHtml(
   }
 
   // Emphasized / cited titles (common for film & TV titles in editorial prose)
-  const emRegex = /<(em|i|cite)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  let emMatch: RegExpExecArray | null;
-  while ((emMatch = emRegex.exec(contentHtml)) !== null) {
-    const text = decodeHtmlEntities(stripHtml(emMatch[2] ?? ''));
+  for (const emInner of extractElementsByTagNames(contentHtml, EMPHASIS_TAGS)) {
+    const text = decodeHtmlEntities(stripHtml(emInner));
     addCandidateIfValid(text, seenLower, candidateTitles);
   }
 
   // Headings (listicle entries or section titles)
-  const headingRegex = /<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]>/gi;
-  let hMatch: RegExpExecArray | null;
-  while ((hMatch = headingRegex.exec(contentHtml)) !== null) {
-    const rawHeading = decodeHtmlEntities(stripHtml(hMatch[1] ?? ''));
+  for (const hInner of extractElementsByTagNames(contentHtml, HEADING_TAGS)) {
+    const rawHeading = decodeHtmlEntities(stripHtml(hInner));
     addCandidateIfValid(rawHeading, seenLower, candidateTitles);
     const strippedHeading = rawHeading
       .replace(/^(?:#?\d+[.):\-–—]\s+)/, '')
@@ -417,6 +636,8 @@ export function parseFeedXml(xmlText: string): AdapterResult<ParsedFeedItem[]> {
       attributeNamePrefix: '@_',
       processEntities: true,
       allowBooleanAttributes: true,
+      jPath: false,
+      maxNestedTags: 20,
     });
     doc = parser.parse(xmlText) as Record<string, unknown>;
   } catch (err) {
@@ -507,18 +728,37 @@ export function parseFeedXml(xmlText: string): AdapterResult<ParsedFeedItem[]> {
 async function readBodyWithByteCap(
   response: Response,
   maxBytes: number,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; text: string }
+  | { ok: false; status: 'schema_error' | 'transient_error'; error: string }
+> {
   const contentLen = response.headers.get('content-length');
   if (contentLen !== null && Number(contentLen) > maxBytes) {
-    return { ok: false, error: `Feed exceeds maximum size of ${maxBytes} bytes` };
+    return {
+      ok: false,
+      status: 'schema_error',
+      error: `Feed exceeds maximum size of ${maxBytes} bytes`,
+    };
   }
 
   if (!response.body) {
-    const text = await response.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      return { ok: false, error: `Feed exceeds maximum size of ${maxBytes} bytes` };
+    try {
+      const text = await response.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return {
+          ok: false,
+          status: 'schema_error',
+          error: `Feed exceeds maximum size of ${maxBytes} bytes`,
+        };
+      }
+      return { ok: true, text };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'transient_error',
+        error: err instanceof Error ? err.message : 'Feed body read error',
+      };
     }
-    return { ok: true, text };
   }
 
   const reader = response.body.getReader();
@@ -532,12 +772,26 @@ async function readBodyWithByteCap(
       if (value) {
         total += value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel();
-          return { ok: false, error: `Feed exceeds maximum size of ${maxBytes} bytes` };
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel errors after size cap is exceeded
+          }
+          return {
+            ok: false,
+            status: 'schema_error',
+            error: `Feed exceeds maximum size of ${maxBytes} bytes`,
+          };
         }
         chunks.push(value);
       }
     }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'transient_error',
+      error: err instanceof Error ? err.message : 'Feed body read error',
+    };
   } finally {
     reader.releaseLock();
   }
@@ -659,7 +913,7 @@ export class RssSourceAdapter implements SourceAdapter {
 
       const bodyRes = await readBodyWithByteCap(response, MAX_FEED_BYTES);
       if (!bodyRes.ok) {
-        return { status: 'schema_error', error: bodyRes.error };
+        return { status: bodyRes.status, error: bodyRes.error };
       }
 
       let parsed: AdapterResult<ParsedFeedItem[]>;
