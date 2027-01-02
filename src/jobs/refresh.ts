@@ -196,12 +196,20 @@ export async function pollSourcesBatch(
   for (const source of dueSources) {
     if (!budget.canSpend(1)) break;
 
-    const feedRes = await rss.fetchAndParseFeed(
-      source.feed_url,
-      source.etag,
-      budget,
-      source.source_type,
-    );
+    let feedRes: Awaited<ReturnType<SourceAdapter['fetchAndParseFeed']>>;
+    try {
+      feedRes = await rss.fetchAndParseFeed(
+        source.feed_url,
+        source.etag,
+        budget,
+        source.source_type,
+      );
+    } catch (err) {
+      feedRes = {
+        status: 'transient_error',
+        error: err instanceof Error ? err.message : 'Unexpected feed polling error',
+      };
+    }
     feedsPolled++;
 
     if (feedRes.status !== 'ok') {

@@ -307,4 +307,61 @@ describe('Refresh Jobs (Miniflare D1)', () => {
     const inbox = await repo.listInboxJoined(OWNER_ID, 'pending');
     expect(inbox.map((i) => i.title.name).sort()).toEqual(['Dune: Part Two', 'Severance']);
   });
+
+  it('isolates failing source streams and continues polling subsequent due sources', async () => {
+    const repo = new Repository(env.DB);
+    const now = new Date('2026-12-26T12:00:00Z');
+
+    const badSource = await repo.subscribeUserToSource(OWNER_ID, {
+      name: 'Broken Feed',
+      feedUrl: 'https://feeds.example.com/broken.xml',
+      sourceType: 'podcast',
+      trustWeight: 10,
+      nowIso: '2026-12-26T00:00:00Z',
+    });
+    await repo.subscribeUserToSource(OWNER_ID, {
+      name: 'Healthy Feed',
+      feedUrl: 'https://feeds.example.com/healthy.xml',
+      sourceType: 'podcast',
+      trustWeight: 10,
+      nowIso: '2026-12-26T00:01:00Z',
+    });
+
+    const mockRssFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('broken.xml')) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              return Promise.reject(new Error('timeout reading body'));
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(rssPodcastXml, {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+      });
+    };
+
+    const mockTmdbFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ results: [] }), { status: 200 });
+
+    const stats = await pollSourcesBatch(
+      repo,
+      new RssSourceAdapter(mockRssFetch),
+      new TmdbAdapter('tok', mockTmdbFetch),
+      { now },
+    );
+
+    expect(badSource.status).toBe('created');
+    if (badSource.status !== 'created') return;
+    expect(stats.feedsPolled).toBe(2);
+    const updatedSources = await repo.listUserSources(OWNER_ID);
+    const bad = updatedSources.find((s) => s.id === badSource.source.id);
+    expect(bad?.consecutive_failures).toBe(1);
+    expect(bad?.next_check_at).not.toBeNull();
+    expect(new Date(bad!.next_check_at!).getTime()).toBeGreaterThan(now.getTime());
+  });
 });

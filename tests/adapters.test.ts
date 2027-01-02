@@ -329,4 +329,37 @@ describe('RssSourceAdapter & SSRF/XXE guards', () => {
     const res = await adapter.fetchAndParseFeed('https://example.com/feed.xml', null);
     expect(res.status).toBe('ok');
   });
+
+  it('handles repeated unclosed HTML tags in linear time without ReDoS', () => {
+    const payload = `<html><head><title>Test</title></head><body>${'<nav>'.repeat(50_000)}${'<i>'.repeat(50_000)}${'<script>'.repeat(20_000)}<p><em>Severance</em></p></body></html>`;
+    const start = Date.now();
+    const res = parseWebPageHtml(payload, 'https://critic.example.com/redos');
+    const elapsedMs = Date.now() - start;
+    expect(res.status).toBe('ok');
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('rejects excessively nested XML feeds via maxNestedTags', () => {
+    const open = '<a>'.repeat(25);
+    const close = '</a>'.repeat(25);
+    const deepXml = `<?xml version="1.0"?><rss><channel><item><title>x</title><extra>${open}leaf${close}</extra></item></channel></rss>`;
+    const res = parseFeedXml(deepXml);
+    expect(res.status).toBe('schema_error');
+  });
+
+  it('returns transient_error instead of throwing when response body stream fails', async () => {
+    const failingStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('<rss>'));
+      },
+      pull() {
+        return Promise.reject(new Error('stream aborted'));
+      },
+    });
+    const abortFetch: typeof fetch = async () =>
+      new Response(failingStream, { status: 200 });
+    const adapter = new RssSourceAdapter(abortFetch);
+    const res = await adapter.fetchAndParseFeed('https://feeds.example.com/stall.xml', null);
+    expect(res.status).toBe('transient_error');
+  });
 });

@@ -80,11 +80,11 @@ You can run the one-time bootstrap **either via GitHub Actions** or locally:
 ## 5. CI/CD Workflows (`.github/workflows/` & `.github/dependabot.yml`)
 
 - **`.github/workflows/ci.yml`** (PRs to `main`): runs `npm run lint`, `npm test`, `npm run build`, and Playwright UI E2E tests (`npm run test:ui`), uploading the Playwright report artifact. Runs safely with `contents: read` and no secrets, including on fork PRs.
-- **`.github/workflows/deploy.yml`** (pushes to `main`): runs the same verification suite, injects production Wrangler config from GitHub Secrets, applies remote D1 migrations (`wrangler d1 migrations apply curtaincall --remote --force`), and deploys the Worker, static assets, and `TMDB_READ_TOKEN` secret.
+- **`.github/workflows/deploy.yml`** (pushes to `main`, or manual `workflow_dispatch` on `refs/heads/main`): bound to the `production` GitHub Environment. Runs the same verification suite, injects production Wrangler config from GitHub Secrets, applies remote D1 migrations (`wrangler d1 migrations apply curtaincall --remote --force`), and deploys the Worker, static assets, and `TMDB_READ_TOKEN` secret.
 - **`.github/workflows/infra.yml`:**
-  - **Pull Requests** touching `infra/**`, `wrangler.toml`, or `.github/workflows/infra.yml`: typechecks `infra/` (`npm --prefix infra run typecheck`), and runs `pulumi preview --diff` against `prod` when secrets are available (gracefully skipping live preview on external fork and `dependabot[bot]` PRs where secrets are withheld).
-  - **Pushes to `main`** touching `infra/**` or `.github/workflows/infra.yml`: typechecks `infra/`, injects Pulumi config from GitHub Secrets, and runs `pulumi up` against `prod`.
-  - **Manual dispatch (`workflow_dispatch`):** run `preview`, `up`, `refresh`, or `bootstrap` on demand from the GitHub Actions UI.
+  - **Pull Requests** touching `infra/**`, `wrangler.toml`, or `.github/workflows/infra.yml`: runs only the secretless `validate` job (`npm --prefix infra run typecheck`) with `contents: read` and no secrets. Live secret-bearing Pulumi commands never execute on pull requests.
+  - **Pushes to `main`** touching `infra/**` or `.github/workflows/infra.yml`: bound to the `production` GitHub Environment. Typechecks `infra/`, injects Pulumi config from GitHub Secrets, and runs `pulumi up` against `prod`.
+  - **Manual dispatch (`workflow_dispatch` on `refs/heads/main` only):** run `preview`, `up`, `refresh`, or `bootstrap` on demand from the GitHub Actions UI against the `production` GitHub Environment.
 - **`.github/dependabot.yml`:** weekly grouped minor/patch dependency updates with cooldowns (7d minor/patch, 14d major; security updates bypass cooldown) for root npm, `infra/`, and GitHub Actions.
 
 ## 6. Common Changes
