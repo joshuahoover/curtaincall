@@ -72,6 +72,7 @@ import {
   OTP_MAX_REQUESTS_PER_HOUR,
   OTP_RESEND_COOLDOWN_SECONDS,
   OTP_TTL_SECONDS,
+  PASSWORD_MAX_LENGTH,
   validatePassword,
   verifyOtpCode,
   verifyPassword,
@@ -531,7 +532,12 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       );
     }
 
-    if (latest.attempts >= OTP_MAX_ATTEMPTS) {
+    const consumedAttempt = await repo.consumeEmailOtpAttempt(
+      latest.id,
+      OTP_MAX_ATTEMPTS,
+      nowIso,
+    );
+    if (!consumedAttempt) {
       return c.json(
         apiError('Too many incorrect attempts. Please request a new code.', 'UNAUTHORIZED'),
         401,
@@ -540,7 +546,6 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
 
     const valid = await verifyOtpCode(email, code, latest.code_hash);
     if (!valid) {
-      await repo.incrementEmailOtpAttempts(latest.id);
       const remaining = Math.max(0, OTP_MAX_ATTEMPTS - (latest.attempts + 1));
       const message =
         remaining === 0
@@ -549,8 +554,14 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       return c.json(apiError(message, 'UNAUTHORIZED'), 401);
     }
 
-    // Consume all pending OTP codes for this email so the code cannot be replayed
-    await repo.deleteEmailOtpsForEmail(email);
+    // Atomically consume all pending OTP codes for this email so the code cannot be replayed
+    const deletedCount = await repo.deleteEmailOtpsForEmail(email);
+    if (deletedCount === 0) {
+      return c.json(
+        apiError('This code has already been used or expired. Please request a new code.', 'UNAUTHORIZED'),
+        401,
+      );
+    }
 
     let userRecord = await repo.getUserByEmail(email);
     let isNewUser = false;
@@ -611,11 +622,15 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     if (!isValidEmail(email) || password.length === 0) {
       return c.json(apiError('Email and password are required', 'VALIDATION_ERROR'), 400);
     }
+    if (password.length > PASSWORD_MAX_LENGTH) {
+      return c.json(apiError('Invalid email or password', 'UNAUTHORIZED'), 401);
+    }
 
     const repo = getRepo(c);
     const userRecord = await repo.getUserByEmail(email);
-    const valid = await verifyPassword(password, userRecord?.password_hash ?? null);
-    if (!userRecord || !valid) {
+    const expectedHash = userRecord?.password_hash ?? null;
+    const valid = await verifyPassword(password, expectedHash);
+    if (!userRecord || !expectedHash || !valid) {
       return c.json(apiError('Invalid email or password', 'UNAUTHORIZED'), 401);
     }
 
@@ -625,12 +640,16 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
 
     const rawToken = generateSessionToken();
     const tokenHash = await hashSessionToken(rawToken);
-    await repo.createSession({
+    const session = await repo.createSessionIfPasswordHashMatches({
       userId: userRecord.id,
+      expectedPasswordHash: expectedHash,
       tokenHash,
       expiresAt,
       nowIso,
     });
+    if (!session) {
+      return c.json(apiError('Invalid email or password', 'UNAUTHORIZED'), 401);
+    }
 
     c.header('Set-Cookie', buildSessionCookie(rawToken, c.req.url));
     return c.json({ user: toAuthUser(userRecord) });
@@ -783,6 +802,9 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
       if (!currentPassword) {
         return c.json(apiError('Current password is required', 'VALIDATION_ERROR'), 400);
       }
+      if (currentPassword.length > PASSWORD_MAX_LENGTH) {
+        return c.json(apiError('Current password is incorrect', 'UNAUTHORIZED'), 401);
+      }
       const valid = await verifyPassword(currentPassword, record.password_hash);
       if (!valid) {
         return c.json(apiError('Current password is incorrect', 'UNAUTHORIZED'), 401);
@@ -792,6 +814,7 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
     const newHash = await hashPassword(newPassword);
     await repo.updateUserPassword(record.id, newHash, getNow().toISOString());
     await repo.deleteOtherUserSessions(record.id, c.get('sessionId'));
+    await repo.deleteEmailOtpsForEmail(record.email);
 
     const refreshed = await repo.getUserById(record.id);
     return c.json({ user: toAuthUser(refreshed!) });
@@ -1210,10 +1233,10 @@ export function createApp(deps: AppDependencies = {}): Hono<AppEnv> {
   // POST /api/watchlist/share (idempotent by default; pass { rotate: true } to regenerate token)
   app.post('/api/watchlist/share', async (c) => {
     let rotate = false;
-    const contentLen = c.req.header('Content-Length');
-    if (contentLen !== undefined && contentLen !== '0') {
+    const rawBody = await c.req.text();
+    if (rawBody.trim().length > 0) {
       try {
-        const body = (await c.req.json()) as Record<string, unknown>;
+        const body = JSON.parse(rawBody) as Record<string, unknown>;
         rotate = body.rotate === true;
       } catch {
         return c.json(apiError('Invalid JSON body', 'VALIDATION_ERROR'), 400);

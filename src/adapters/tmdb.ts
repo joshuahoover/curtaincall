@@ -209,7 +209,12 @@ export class TmdbAdapter implements MetadataAdapter, AvailabilityAdapter {
     query: string,
     budget?: SubrequestBudget,
   ): Promise<AdapterResult<SearchResult[]>> {
-    const encoded = encodeURIComponent(query);
+    let encoded: string;
+    try {
+      encoded = encodeURIComponent(query);
+    } catch {
+      return { status: 'schema_error', error: 'Invalid query encoding' };
+    }
     const res = await this.tmdbGet<{ results?: TmdbSearchMultiItem[] }>(
       `/search/multi?query=${encoded}&include_adult=false&language=en-US&page=1`,
       budget,

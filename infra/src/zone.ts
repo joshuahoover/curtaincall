@@ -34,7 +34,7 @@ export function createZoneResources(cfg: InfraConfig): ZoneResources {
   );
 
   const desiredSettings: Record<string, string> = {
-    ssl: 'full',
+    ssl: 'strict',
     always_use_https: cfg.alwaysUseHttps,
     min_tls_version: cfg.minTlsVersion,
     automatic_https_rewrites: 'on',

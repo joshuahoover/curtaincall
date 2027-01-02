@@ -233,20 +233,24 @@ export async function resolveRequestUser(
     if (claims) {
       const ownerEmail = normalizeEmail(c.env.OWNER_EMAIL ?? DEFAULT_OWNER_EMAIL);
       let userRecord = await repo.getUserByEmail(claims.email);
-      if (!userRecord) {
-        userRecord = await repo.createUser({
-          email: claims.email,
-          displayName: deriveDefaultDisplayName(claims.email),
-          passwordHash: null,
-          role: claims.email === ownerEmail ? 'admin' : 'member',
-          nowIso: options.nowIso,
-        });
-        await repo.seedDefaultSourcesForUser(userRecord.id, options.nowIso);
+      const isAllowedAdmin =
+        claims.email === ownerEmail || (userRecord !== null && userRecord.role === 'admin');
+      if (isAllowedAdmin) {
+        if (!userRecord) {
+          userRecord = await repo.createUser({
+            email: claims.email,
+            displayName: deriveDefaultDisplayName(claims.email),
+            passwordHash: null,
+            role: 'admin',
+            nowIso: options.nowIso,
+          });
+          await repo.seedDefaultSourcesForUser(userRecord.id, options.nowIso);
+        }
+        return {
+          user: toAuthUser(userRecord),
+          sessionId: null,
+        };
       }
-      return {
-        user: toAuthUser(userRecord),
-        sessionId: null,
-      };
     }
   }
 
