@@ -199,6 +199,46 @@ export class Repository {
     };
   }
 
+  /**
+   * Atomically creates a session only if the user's password_hash still matches
+   * the value verified before async PBKDF2 hashing.
+   */
+  async createSessionIfPasswordHashMatches(input: {
+    userId: string;
+    expectedPasswordHash: string;
+    tokenHash: string;
+    expiresAt: string;
+    nowIso: string;
+  }): Promise<SessionRecord | null> {
+    const id = crypto.randomUUID();
+    const res = await this.db
+      .prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
+         SELECT ?, id, ?, ?, ?, ?
+         FROM users
+         WHERE id = ? AND password_hash = ?`,
+      )
+      .bind(
+        id,
+        input.tokenHash,
+        input.expiresAt,
+        input.nowIso,
+        input.nowIso,
+        input.userId,
+        input.expectedPasswordHash,
+      )
+      .run();
+    if ((res.meta.changes ?? 0) === 0) return null;
+    return {
+      id,
+      user_id: input.userId,
+      token_hash: input.tokenHash,
+      expires_at: input.expiresAt,
+      created_at: input.nowIso,
+      last_seen_at: input.nowIso,
+    };
+  }
+
   async getSessionWithUser(
     tokenHash: string,
     nowIso: string,
@@ -339,11 +379,20 @@ export class Repository {
     return Number(row?.cnt ?? 0);
   }
 
-  async incrementEmailOtpAttempts(id: string): Promise<void> {
-    await this.db
-      .prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?')
-      .bind(id)
+  async consumeEmailOtpAttempt(
+    id: string,
+    maxAttempts: number,
+    nowIso: string,
+  ): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        `UPDATE email_otp_codes
+         SET attempts = attempts + 1
+         WHERE id = ? AND attempts < ? AND expires_at > ?`,
+      )
+      .bind(id, maxAttempts, nowIso)
       .run();
+    return (res.meta.changes ?? 0) === 1;
   }
 
   async deleteEmailOtpById(id: string): Promise<void> {
@@ -353,11 +402,12 @@ export class Repository {
       .run();
   }
 
-  async deleteEmailOtpsForEmail(email: string): Promise<void> {
-    await this.db
+  async deleteEmailOtpsForEmail(email: string): Promise<number> {
+    const res = await this.db
       .prepare('DELETE FROM email_otp_codes WHERE email = ?')
       .bind(email)
       .run();
+    return res.meta.changes ?? 0;
   }
 
   async deleteExpiredEmailOtps(nowIso: string): Promise<number> {
@@ -1736,8 +1786,8 @@ export class Repository {
       if (shared.enabled === 0) {
         stmts.push(
           this.db
-            .prepare('UPDATE sources SET enabled = 1, next_check_at = ? WHERE id = ?')
-            .bind(input.nowIso, shared.id),
+            .prepare('UPDATE sources SET enabled = 1 WHERE id = ? AND enabled = 0')
+            .bind(shared.id),
         );
       }
       await this.db.batch(stmts);
@@ -1805,24 +1855,36 @@ export class Repository {
   /**
    * Keeps shared source polling active whenever at least one user has an enabled
    * subscription, and pauses polling for non-seeded custom feeds once nobody follows them.
+   * Uses atomic EXISTS/NOT EXISTS predicates to avoid concurrent disable/enable races.
    */
   private async syncSharedSourcePollingState(sourceId: string): Promise<void> {
-    const activeSub = await this.db
-      .prepare('SELECT 1 AS has_sub FROM user_sources WHERE source_id = ? AND enabled = 1 LIMIT 1')
-      .bind(sourceId)
-      .first<{ has_sub: number }>();
-
-    if (activeSub) {
-      await this.db
-        .prepare('UPDATE sources SET enabled = 1 WHERE id = ? AND enabled = 0')
-        .bind(sourceId)
-        .run();
-    } else if (!sourceId.startsWith('seed-')) {
-      await this.db
-        .prepare('UPDATE sources SET enabled = 0 WHERE id = ? AND enabled = 1')
-        .bind(sourceId)
-        .run();
+    const stmts: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          `UPDATE sources
+           SET enabled = 1
+           WHERE id = ? AND enabled = 0
+             AND EXISTS (
+               SELECT 1 FROM user_sources WHERE source_id = ? AND enabled = 1
+             )`,
+        )
+        .bind(sourceId, sourceId),
+    ];
+    if (!sourceId.startsWith('seed-')) {
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE sources
+             SET enabled = 0
+             WHERE id = ? AND enabled = 1
+               AND NOT EXISTS (
+                 SELECT 1 FROM user_sources WHERE source_id = ? AND enabled = 1
+               )`,
+          )
+          .bind(sourceId, sourceId),
+      );
     }
+    await this.db.batch(stmts);
   }
 
   async getSourceMentionById(id: string): Promise<SourceMentionRecord | null> {

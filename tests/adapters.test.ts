@@ -362,4 +362,24 @@ describe('RssSourceAdapter & SSRF/XXE guards', () => {
     const res = await adapter.fetchAndParseFeed('https://feeds.example.com/stall.xml', null);
     expect(res.status).toBe('transient_error');
   });
+
+  it('blocks trailing-dot loopback/internal hosts and *.localhost subdomains', () => {
+    expect(validateFeedUrl('https://localhost./feed.xml').ok).toBe(false);
+    expect(validateFeedUrl('https://localhost.localdomain./feed.xml').ok).toBe(false);
+    expect(validateFeedUrl('https://service.internal./feed.xml').ok).toBe(false);
+    expect(validateFeedUrl('https://sub.localhost/feed.xml').ok).toBe(false);
+    expect(validateFeedUrl('https://sub.localhost./feed.xml').ok).toBe(false);
+  });
+
+  it('does not emit lone UTF-16 surrogates from numeric HTML entities', () => {
+    const res = parseWebPageHtml(
+      '<html><head><title>Test</title></head><body><p><em>&#xD800;Severance</em> and <em>&#55296;Valid</em></p></body></html>',
+      'https://critic.example.com/surrogate',
+    );
+    expect(res.status).toBe('ok');
+    if (res.status !== 'ok') return;
+    for (const c of res.data[0]?.candidateTitles ?? []) {
+      expect(() => encodeURIComponent(c)).not.toThrow();
+    }
+  });
 });

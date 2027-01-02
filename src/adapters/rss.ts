@@ -90,10 +90,11 @@ export function validateFeedUrl(
     return { ok: false, error: 'Feed URL must not embed credentials' };
   }
 
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (
     !host ||
     BLOCKED_HOSTNAMES.has(host) ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     !host.includes('.')
@@ -416,14 +417,24 @@ export function decodeHtmlEntities(input: string): string {
     const lower = entity.toLowerCase();
     if (lower.startsWith('#x')) {
       const code = Number.parseInt(lower.slice(2), 16);
-      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+      if (
+        Number.isInteger(code) &&
+        code >= 0 &&
+        code <= 0x10ffff &&
+        (code < 0xd800 || code > 0xdfff)
+      ) {
         return String.fromCodePoint(code);
       }
       return match;
     }
     if (lower.startsWith('#')) {
       const code = Number.parseInt(lower.slice(1), 10);
-      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+      if (
+        Number.isInteger(code) &&
+        code >= 0 &&
+        code <= 0x10ffff &&
+        (code < 0xd800 || code > 0xdfff)
+      ) {
         return String.fromCodePoint(code);
       }
       return match;
